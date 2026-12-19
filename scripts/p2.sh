@@ -120,7 +120,7 @@ setup)
   install_tool sigstore/cosign "$COSIGN_VERSION" cosign-windows-amd64.exe cosign_checksums.txt cosign.exe
   install_tool argoproj/argo-rollouts "$ROLLOUTS_VERSION" kubectl-argo-rollouts-windows-amd64 argo-rollouts-checksums.txt kubectl-argo-rollouts.exe
   c "cosign version 2>&1 | grep GitVersion; kubectl argo rollouts version | head -1"
-  c "aws sts get-caller-identity --query Account --output text | tr -d '[:space:]' | gh secret set AWS_ACCOUNT_ID && gh secret list" || die "could not set the secret"
+  c "terraform -chdir=terraform/bootstrap output -raw github_ci_role_arn | gh secret set AWS_ROLE_ARN && gh secret list" || die "could not set the secret"
   ok "Tools installed; CI logs mask the account ID"
   ;;
 
@@ -154,6 +154,8 @@ gitops)
     SHA=$(git rev-parse origin/main)
     c "gh workflow run app-ci --ref main" || die "could not start app-ci"
     wait_ci workflow_dispatch "$SHA"; sync_main
+    TAG=$(sed -nE 's/^  tag: "(.*)"$/\1/p' $VALUES)
+    aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="$TAG" >/dev/null || die "CI did not release an image: see the app-ci warnings"
   fi
   c "grep -n '^  tag:' $VALUES"
   REPO_URL=$(tf platform output -raw ecr_repository_url) || die "no ECR URL"

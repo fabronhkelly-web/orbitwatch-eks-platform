@@ -120,8 +120,8 @@ connect)
 
 ci)
   hdr "1.8 CI builds, scans and pushes the image"; login
-  c "gh variable set AWS_ROLE_ARN --body \"\$(terraform -chdir=terraform/bootstrap output -raw github_ci_role_arn)\" && gh variable set AWS_REGION --body us-east-1 && gh variable list"
-  # Re-run the newest push build: it picks up the role variable set above, no new commit needed
+  c "terraform -chdir=terraform/bootstrap output -raw github_ci_role_arn | gh secret set AWS_ROLE_ARN && gh variable set AWS_REGION --body us-east-1 && gh variable list"
+  # Re-run the newest push build: it picks up the role secret set above, no new commit needed
   read -r ID SHA < <(gh run list --workflow app-ci --branch main --event push --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"')
   [ -n "$ID" ] || die "no app-ci push run found on main"
   c "gh run rerun $ID" || die "could not re-run app-ci"
