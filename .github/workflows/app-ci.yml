@@ -79,7 +79,8 @@ jobs:
       # which would otherwise show in the registry URL
       - name: Mask the AWS account ID
         if: env.AWS_ROLE_ARN != ''
-        run: echo "::add-mask::$(cut -d: -f5 <<< "${AWS_ROLE_ARN}")"
+        run: |
+          echo "::add-mask::$(cut -d: -f5 <<< "${AWS_ROLE_ARN}")"
 
       - name: Configure AWS credentials (OIDC, no keys)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && env.AWS_ROLE_ARN != ''
