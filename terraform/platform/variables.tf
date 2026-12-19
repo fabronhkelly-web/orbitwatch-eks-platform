@@ -48,3 +48,22 @@ variable "availability_zones" {
     error_message = "Provide exactly three Availability Zones."
   }
 }
+
+# Add-on chart versions (addons.tf). Newest at the time of phase 2; check with `helm search repo`.
+variable "argocd_chart_version" {
+  description = "argo/argo-cd chart version (10.20.12 = Argo CD v3.6.6)."
+  type        = string
+  default     = "10.20.12"
+}
+
+variable "argo_rollouts_chart_version" {
+  description = "argo/argo-rollouts chart version (2.44.1 = Argo Rollouts v1.11.0)."
+  type        = string
+  default     = "2.44.1"
+}
+
+variable "prometheus_chart_version" {
+  description = "prometheus-community/prometheus chart version (31.3.1 = Prometheus v3.17.0)."
+  type        = string
+  default     = "31.3.1"
+}
