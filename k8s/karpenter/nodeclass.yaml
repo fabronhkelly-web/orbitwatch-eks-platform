@@ -1,0 +1,27 @@
+# How Karpenter builds a node: AMI, subnets, security groups, disk, metadata settings.
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: default
+spec:
+  role: orbitwatch-karpenter-node          # created by terraform/platform/karpenter.tf
+  amiSelectorTerms:
+    - alias: al2023@latest                 # latest EKS-optimized Amazon Linux 2023
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: orbitwatch # the private subnets
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: orbitwatch # the EKS node security group
+  metadataOptions:
+    httpEndpoint: enabled
+    httpTokens: required                   # IMDSv2 only
+    httpPutResponseHopLimit: 1             # pods can't reach the node's credentials
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 20Gi
+        volumeType: gp3
+        encrypted: true
+  tags:
+    Project: orbitwatch-eks-platform

@@ -1,0 +1,14 @@
+# Checkov settings for CI. Individual skips are justified inline (#checkov:skip=ID:reason).
+framework:
+  - terraform
+  - github_actions
+  - dockerfile
+  - kubernetes
+skip-path:
+  - .terraform
+quiet: true
+compact: true
+skip-check:
+  # Registry modules are pinned to a major version (~> 20.37 etc.) and reviewed on upgrade;
+  # commit-hash pinning isn't supported for Terraform Registry sources.
+  - CKV_TF_1

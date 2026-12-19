@@ -1,0 +1,29 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+!*.tfvars.example
+tfplan
+*.tfplan
+crash.log
+.terraform.lock.hcl.bak
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Secrets and local config: never commit
+.env
+*.pem
+*.key
+kubeconfig*
+.local-env.sh
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/

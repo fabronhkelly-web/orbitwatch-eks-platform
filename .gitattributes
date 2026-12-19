@@ -1,0 +1,6 @@
+# Unix line endings everywhere (Windows CRLF broke Terraform heredocs and shell
+# scripts in the EKS GitOps project)
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.pdf binary

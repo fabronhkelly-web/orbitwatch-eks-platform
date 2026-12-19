@@ -1,0 +1,64 @@
+# Phase 1 deploys with plain manifests. Phase 2 replaces this with a Helm chart
+# synced by Argo CD. IMAGE_PLACEHOLDER is filled in by the deploy command.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbitwatch
+  namespace: orbitwatch
+  labels: { app: orbitwatch }
+  annotations:
+    checkov.io/skip1: CKV_K8S_14=The placeholder is replaced at deploy time with an immutable git-SHA tag
+    checkov.io/skip2: CKV_K8S_43=Immutable SHA tags in an IMMUTABLE ECR repo; digest pinning comes with image signing in phase 2
+    checkov.io/skip3: CKV_K8S_11=No CPU limit on purpose (avoids CFS throttling); CPU request is set and memory is limited
+    checkov.io/skip4: CKV2_K8S_6=NetworkPolicies are added in phase 3 with the VPC CNI network policy agent
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app: orbitwatch }
+  template:
+    metadata:
+      labels: { app: orbitwatch }
+    spec:
+      nodeSelector:
+        workload: apps                     # Karpenter-managed nodes
+      automountServiceAccountToken: false  # the app never calls the Kubernetes API
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: orbitwatch }
+      containers:
+        - name: api
+          image: IMAGE_PLACEHOLDER
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: APP_VERSION, value: "IMAGE_TAG_PLACEHOLDER" }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          startupProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+            failureThreshold: 24           # up to 2 min to download the catalog
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }

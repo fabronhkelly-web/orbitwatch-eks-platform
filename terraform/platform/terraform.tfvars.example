@@ -1,0 +1,10 @@
+# Copy to terraform.tfvars (git-ignored) and fill in.
+
+# Latest Karpenter chart:  helm show chart oci://public.ecr.aws/karpenter/karpenter | grep '^version'
+karpenter_version = "x.y.z"
+
+# Must be supported by that Karpenter version (karpenter.sh/docs/upgrading/compatibility)
+kubernetes_version = "1.35"
+
+# Your home IP: curl -s https://checkip.amazonaws.com
+api_allowed_cidrs = ["203.0.113.10/32"]

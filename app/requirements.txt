@@ -1,0 +1,6 @@
+fastapi==0.167.0
+uvicorn==0.54.0
+skyfield==1.55
+numpy==2.5.3
+httpx==0.29.0
+prometheus-client==0.26.0
