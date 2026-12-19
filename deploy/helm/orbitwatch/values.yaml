@@ -13,7 +13,7 @@ resources:
 
 env:
   # Fault injection: "0.3" makes the app return HTTP 500 for ~30% of API requests
-  FAULT_ERROR_RATE: "0"
+  FAULT_ERROR_RATE: "0.3"
 
 canary:
   pause: 60s # time at 20% and 50% before the error rate is checked
