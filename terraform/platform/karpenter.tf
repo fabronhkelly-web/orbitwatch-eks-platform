@@ -21,6 +21,15 @@ module "karpenter" {
   node_iam_role_additional_policies = {
     ssm = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
   }
+
+  # Karpenter 1.15 keeps its instance profiles under the karpenter/ IAM path and
+  # lists them to clean up. The v20 module policy predates that, so EC2NodeClass
+  # deletion hung on AccessDenied during the first teardown.
+  iam_policy_statements = [{
+    sid       = "AllowListKarpenterInstanceProfiles"
+    actions   = ["iam:ListInstanceProfiles"]
+    resources = ["arn:aws:iam::${data.aws_caller_identity.current.account_id}:instance-profile/karpenter/*"]
+  }]
 }
 
 resource "helm_release" "karpenter" {

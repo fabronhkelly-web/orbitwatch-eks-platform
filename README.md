@@ -111,6 +111,7 @@ Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform
 | Platform plan failed: `could not login to OCI registry "public.ecr.aws"`, `The stub received bad data` | The Helm provider logged in to ECR Public and tried to save the token in Windows Credential Manager, which rejected it as too long | Removed the login; the Karpenter chart is public and is pulled anonymously |
 | A manually started `app-ci` run would pass without pushing an image | The AWS login and push steps only ran on `push` events, so `workflow_dispatch` skipped them | The steps now run for any event except `pull_request`, still only on `main` |
 | Karpenter launched `m1.medium` Spot nodes during scale-out | The NodePool allowed any generation in the t/m/c families, so the cheapest Spot offer was a 2006-era Xen instance | Added `instance-generation > 2` to the NodePool, so only current Nitro-based types are used |
+| Teardown hung for 30 min deleting the EC2NodeClass | Karpenter 1.15 lists its instance profiles under the `karpenter/` IAM path to clean them up, and the v20 module policy has no `iam:ListInstanceProfiles` (AccessDenied every minute in the controller logs) | Found it in the Karpenter logs; deleted the one instance profile by hand, released the finalizer, finished the destroy (91 destroyed, no orphaned instances). Added the permission, scoped to `instance-profile/karpenter/*`, to the controller policy |
 
 ## Cost
 
