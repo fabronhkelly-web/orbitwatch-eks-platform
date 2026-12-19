@@ -6,6 +6,7 @@ framework:
   - kubernetes
 skip-path:
   - .terraform
+  - deploy/helm # templates are not YAML; the rendered chart is scanned instead
 quiet: true
 compact: true
 skip-check:

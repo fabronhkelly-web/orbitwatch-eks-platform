@@ -17,8 +17,8 @@ with written postmortems, ML model serving, and tested backup/restore.
 
 | Phase | What it adds | Status |
 |---|---|---|
-| 1. Foundation | Terraform remote state (S3 native locking), VPC, EKS with KMS-encrypted secrets and audit logs, Karpenter on Spot, ECR, app CI with Trivy, GitHub OIDC | 🔨 In progress |
-| 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | ⏳ Planned |
+| 1. Foundation | Terraform remote state (S3 native locking), VPC, EKS with KMS-encrypted secrets and audit logs, Karpenter on Spot, ECR, app CI with Trivy, GitHub OIDC | ✅ Done |
+| 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | 🔨 In progress |
 | 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ⏳ Planned |
 | 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts | ⏳ Planned |
 | 5. Game day | Injected failures, incident response, blameless postmortems with root cause | ⏳ Planned |
@@ -97,8 +97,12 @@ terraform -chdir=terraform/platform init -backend-config="bucket=$(terraform -ch
 terraform -chdir=terraform/platform apply
 aws eks update-kubeconfig --name orbitwatch --region us-east-1
 kubectl apply -f k8s/karpenter/
-./scripts/deploy-app.sh
+bash scripts/p2.sh gitops    # applies one Argo CD Application; Git does the rest
 ```
+
+From then on nobody runs `kubectl apply` for the app. A push to `app/` is tested, scanned, signed and committed as a
+new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Argo Rollouts releases it as a canary.
+`scripts/p2.sh` lists the other steps (good release, bad release, signature check, UIs).
 
 Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform destroy`, then checks for orphans).
 

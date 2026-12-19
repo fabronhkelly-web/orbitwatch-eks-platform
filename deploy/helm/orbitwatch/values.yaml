@@ -1,0 +1,28 @@
+image:
+  # The registry host contains the AWS account ID, so it is never committed here.
+  # scripts/p2.sh gitops passes the real URL to the Argo CD Application as a Helm parameter.
+  repository: orbitwatch
+  # CI (bump-manifest job in app-ci.yml) rewrites the next line after it signs an image.
+  tag: "none"
+
+replicas: 4
+
+resources:
+  requests: { cpu: 250m, memory: 256Mi }
+  limits: { memory: 512Mi } # no CPU limit on purpose (avoids CFS throttling)
+
+env:
+  # Fault injection: "0.3" makes the app return HTTP 500 for ~30% of API requests
+  FAULT_ERROR_RATE: "0"
+
+canary:
+  pause: 60s # time at 20% and 50% before the error rate is checked
+
+analysis:
+  prometheus: http://prometheus-server.monitoring.svc.cluster.local
+  minSuccessRate: 0.95
+
+# Steady traffic (~5 requests/s) so the canary analysis always has something to measure
+loadgen:
+  image: docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+  intervalSeconds: "0.2"

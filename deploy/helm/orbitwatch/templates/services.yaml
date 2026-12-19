@@ -1,0 +1,16 @@
+# orbitwatch         every pod, stable and canary (what clients and the load generator use)
+# orbitwatch-stable  only the stable version; Argo Rollouts adds the pod hash to the selector
+# orbitwatch-canary  only the canary version
+{{- range list "orbitwatch" "orbitwatch-stable" "orbitwatch-canary" }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ . }}
+  namespace: {{ $.Release.Namespace }}
+  labels: { app: orbitwatch }
+spec:
+  selector: { app: orbitwatch }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+{{- end }}

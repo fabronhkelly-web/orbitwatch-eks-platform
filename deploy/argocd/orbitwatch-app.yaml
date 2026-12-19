@@ -1,0 +1,30 @@
+# The only object applied by hand (scripts/p2.sh gitops). Argo CD does everything else from Git.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orbitwatch
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io # deleting the Application deletes what it deployed
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/fabronhkelly-web/orbitwatch-eks-platform
+    path: deploy/helm/orbitwatch
+    targetRevision: main
+    helm:
+      parameters:
+        - name: image.repository
+          value: IMAGE_REPOSITORY_PLACEHOLDER # filled in by p2.sh: the ECR URL contains the account ID
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: orbitwatch
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=true
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 2m }

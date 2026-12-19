@@ -6,6 +6,13 @@
 set -euo pipefail
 
 echo "1/4 Removing the app"
+# The Argo CD Application goes first (cascade), or selfHeal would re-create what we delete
+if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
+  kubectl -n argocd delete application orbitwatch --ignore-not-found --wait=true --timeout=300s
+fi
+if kubectl get crd rollouts.argoproj.io >/dev/null 2>&1; then
+  kubectl -n orbitwatch delete rollouts.argoproj.io --all --ignore-not-found --wait=true --timeout=300s
+fi
 kubectl delete namespace orbitwatch --ignore-not-found --wait=true
 
 echo "2/4 Removing NodePools so Karpenter drains and terminates its nodes"

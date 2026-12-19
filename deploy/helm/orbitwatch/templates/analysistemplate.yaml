@@ -1,0 +1,28 @@
+# Share of the canary pods' requests that did not return 5xx over the last minute.
+#   success       >= minSuccessRate
+#   failure       below it; the second failed measurement aborts the rollout
+#   inconclusive  no data (or no traffic): never counted as success, pauses the rollout
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: success-rate
+  namespace: {{ .Release.Namespace }}
+spec:
+  args:
+    - name: canary-hash
+  metrics:
+    - name: success-rate
+      interval: 30s
+      count: 3
+      failureLimit: 1
+      inconclusiveLimit: 1
+      successCondition: len(result) == 1 && !isNaN(result[0]) && result[0] >= {{ .Values.analysis.minSuccessRate }}
+      failureCondition: len(result) == 1 && !isNaN(result[0]) && result[0] < {{ .Values.analysis.minSuccessRate }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.prometheus }}
+          # "or vector(0)": with 100% errors the top line has no series, and that must fail, not be "no data"
+          query: |
+            (sum(rate(orbitwatch_http_requests_total{namespace="{{ .Release.Namespace }}",rollouts_pod_template_hash="{{ "{{args.canary-hash}}" }}",status!~"5.."}[1m])) or vector(0))
+            /
+            sum(rate(orbitwatch_http_requests_total{namespace="{{ .Release.Namespace }}",rollouts_pod_template_hash="{{ "{{args.canary-hash}}" }}"}[1m]))

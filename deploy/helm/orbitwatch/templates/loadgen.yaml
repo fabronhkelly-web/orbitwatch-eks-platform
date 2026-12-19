@@ -1,0 +1,49 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loadgen
+  namespace: {{ .Release.Namespace }}
+  labels: { app: loadgen }
+  annotations:
+    checkov.io/skip1: CKV_K8S_8=A curl loop has no endpoint to probe; the container exits if the loop ends
+    checkov.io/skip2: CKV_K8S_9=A curl loop serves no traffic, so readiness has no meaning
+    checkov.io/skip3: CKV_K8S_11=No CPU limit on purpose (avoids CFS throttling); CPU request is set and memory is limited
+    checkov.io/skip4: CKV2_K8S_6=NetworkPolicies are added in phase 3 with the VPC CNI network policy agent
+spec:
+  replicas: 1
+  revisionHistoryLimit: 2
+  selector:
+    matchLabels: { app: loadgen }
+  template:
+    metadata:
+      labels: { app: loadgen }
+    spec:
+      nodeSelector:
+        workload: apps
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 5
+      containers:
+        - name: curl
+          image: {{ .Values.loadgen.image }}
+          imagePullPolicy: Always
+          command: ["/bin/sh", "-c"]
+          # A new connection per request, so kube-proxy spreads them over all pods
+          args:
+            - |
+              while true; do
+                for path in /satellites /satellites/25544/position; do
+                  curl -s -o /dev/null --max-time 5 "http://orbitwatch${path}"
+                  sleep {{ .Values.loadgen.intervalSeconds }}
+                done
+              done
+          resources:
+            requests: { cpu: 50m, memory: 32Mi }
+            limits: { memory: 64Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }

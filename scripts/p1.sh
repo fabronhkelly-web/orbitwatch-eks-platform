@@ -10,10 +10,10 @@
 #   apply        1.6        apply the saved plan (~20 min)
 #   connect      1.7        kubeconfig, nodes, Karpenter NodePool/EC2NodeClass
 #   ci           1.8        give CI the role, run app-ci, wait for the image
-#   deploy       1.9        deploy and record Karpenter launching a Spot node
+#   deploy       1.9        retired in phase 2: releases go through Git (see p2.sh gitops)
 #   api          1.10       test every endpoint through a port-forward
 #   security     1.11       non-root, read-only FS, IMDS blocked
-#   scale        1.12       10 replicas -> 2, record scale-out and consolidation
+#   scale        1.12       retired in phase 2: change replicas in deploy/helm/orbitwatch/values.yaml
 #   down         1.14       teardown (type yes at the prompt)
 set -uo pipefail
 
@@ -35,12 +35,6 @@ tf() { terraform -chdir=terraform/"$1" "${@:2}"; }
 login() {
   aws sts get-caller-identity >/dev/null 2>&1 || aws sso login --sso-session portfolio
   aws sts get-caller-identity --query Arn --output text >/dev/null || die "AWS sign-in failed"
-}
-
-watch_nodes() {  # $1 = seconds; node events go to a file shown at the end
-  timeout "$1" kubectl get nodes -L karpenter.sh/capacity-type,node.kubernetes.io/instance-type,workload -w \
-    > "$LOGDIR/nodewatch.txt" 2>&1 &
-  echo $!
 }
 
 run() {
@@ -139,15 +133,7 @@ ci)
   ;;
 
 deploy)
-  hdr "1.9 deploy: Karpenter launches a Spot node"; login
-  W=$(watch_nodes 240)
-  T0=$(date +%s); echo "start $(date +%T)"
-  c "./scripts/deploy-app.sh | sed -E 's/[0-9]{12}/<acct>/g'"
-  echo "ready $(date +%T)  ->  scale-from-zero: $(( $(date +%s) - T0 )) s"
-  sleep 5; kill "$W" 2>/dev/null
-  c "cat $LOGDIR/nodewatch.txt | awk '!seen[\$0]++'"
-  c "kubectl -n orbitwatch get pods -o wide | awk '{print \$1,\$2,\$3,\$7}'"
-  ok "App running on a Karpenter Spot node"
+  die "retired in phase 2: Argo CD owns the app and would undo it. Change deploy/helm/orbitwatch/values.yaml in Git"
   ;;
 
 api)
@@ -164,31 +150,14 @@ api)
 
 security)
   hdr "1.11 pod security proof"
-  c "kubectl -n orbitwatch exec deploy/orbitwatch -- id"
-  c "kubectl -n orbitwatch exec deploy/orbitwatch -- sh -c 'touch /app/x'; echo \"exit=\$?\""
-  c "kubectl -n orbitwatch exec deploy/orbitwatch -- python -c \"import urllib.request as u; u.urlopen(u.Request('http://169.254.169.254/latest/api/token', method='PUT', headers={'X-aws-ec2-metadata-token-ttl-seconds':'60'}), timeout=3)\" 2>&1 | grep -E 'Error|timed out|^command' | tail -2; echo \"exit=\${PIPESTATUS[0]}\""
+  c "kubectl -n orbitwatch exec \$(kubectl -n orbitwatch get pod -l app=orbitwatch -o name | head -1) -- id"
+  c "kubectl -n orbitwatch exec \$(kubectl -n orbitwatch get pod -l app=orbitwatch -o name | head -1) -- sh -c 'touch /app/x'; echo \"exit=\$?\""
+  c "kubectl -n orbitwatch exec \$(kubectl -n orbitwatch get pod -l app=orbitwatch -o name | head -1) -- python -c \"import urllib.request as u; u.urlopen(u.Request('http://169.254.169.254/latest/api/token', method='PUT', headers={'X-aws-ec2-metadata-token-ttl-seconds':'60'}), timeout=3)\" 2>&1 | grep -E 'Error|timed out|^command' | tail -2; echo \"exit=\${PIPESTATUS[0]}\""
   ok "Non-root, read-only, no IMDS"
   ;;
 
 scale)
-  hdr "1.12 scale out to 10, then consolidate back"
-  W=$(watch_nodes 600)
-  c "date +%T && kubectl -n orbitwatch scale deploy/orbitwatch --replicas=10"
-  T0=$(date +%s)
-  kubectl -n orbitwatch rollout status deploy/orbitwatch --timeout=300s
-  echo "10/10 running at $(date +%T)  ->  scale-out: $(( $(date +%s) - T0 )) s"
-  c "kubectl get nodes -L karpenter.sh/capacity-type,node.kubernetes.io/instance-type,workload"
-  c "date +%T && kubectl -n orbitwatch scale deploy/orbitwatch --replicas=2"
-  T1=$(date +%s); BEFORE=$(kubectl get nodes -l workload=apps --no-headers | wc -l)
-  for i in $(seq 1 36); do
-    N=$(kubectl get nodes -l workload=apps --no-headers 2>/dev/null | wc -l)
-    [ "$N" -lt "$BEFORE" ] && break; sleep 10
-  done
-  echo "app nodes: $BEFORE -> $N   consolidation: $(( $(date +%s) - T1 )) s"
-  sleep 20; kill "$W" 2>/dev/null
-  c "awk '!seen[\$0]++' $LOGDIR/nodewatch.txt"
-  c "kubectl -n kube-system logs -l app.kubernetes.io/name=karpenter --since=15m | grep -oE '\"message\":\"(disrupting|launched|created|deleted|tainted)[^\"]*\"' | sort | uniq -c"
-  ok "Scale-out and consolidation observed"
+  die "retired in phase 2: Argo CD owns the app and would undo it. Change deploy/helm/orbitwatch/values.yaml in Git"
   ;;
 
 down)
