@@ -25,7 +25,5 @@ provider "helm" {
   }
 }
 
-# Public ECR (where the Karpenter chart lives) is always us-east-1
-data "aws_ecrpublic_authorization_token" "token" {}
 
 data "aws_caller_identity" "current" {}

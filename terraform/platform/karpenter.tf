@@ -24,15 +24,14 @@ module "karpenter" {
 }
 
 resource "helm_release" "karpenter" {
-  namespace  = "kube-system"
-  name       = "karpenter"
+  namespace = "kube-system"
+  name      = "karpenter"
+  # Public chart, pulled anonymously: logging in makes Helm save a token that is too
+  # long for Windows Credential Manager ("The stub received bad data")
   repository = "oci://public.ecr.aws/karpenter"
   chart      = "karpenter"
   version    = var.karpenter_version
   wait       = true
-
-  repository_username = data.aws_ecrpublic_authorization_token.token.user_name
-  repository_password = data.aws_ecrpublic_authorization_token.token.password
 
   values = [yamlencode({
     settings = {

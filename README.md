@@ -73,14 +73,19 @@ for the canary and game-day phases.
 
 _Filled in as each phase is completed._
 
-### Phase 1
+### Phase 1 (run 2026-12-19)
 | Check | Result |
 |---|---|
-| Terraform | bootstrap: _ resources · platform: _ resources |
-| Cluster | EKS _ , _ system nodes Ready |
-| Karpenter | Pending pods → Spot node launched in _ s; consolidated back after scale-down |
-| CI | Tests _ passed, Trivy _ HIGH/CRITICAL, image pushed with SHA tag |
-| App | `/conjunctions` returned _ close approaches from _ satellites |
+| Terraform | bootstrap: 9 resources (reused the account's existing GitHub OIDC provider) · platform: 91 resources, applied in 15 min 26 s |
+| Cluster | EKS 1.37, 2 × t3.medium system nodes Ready, 2 Karpenter 1.15.5 controllers Running |
+| Karpenter | 2 pending pods → Spot node launched and app ready in **58 s** from zero app nodes |
+| Scale-out | 2 → 10 replicas: 2 more Spot nodes, all 10 running in **85 s** |
+| Consolidation | 10 → 2 replicas: Karpenter drained and deleted the spare nodes, app nodes 3 → 1 within **~2 min**, PDB kept the app serving |
+| CI | ruff + 10 pytest tests passed, Trivy found no fixable HIGH/CRITICAL, image pushed to ECR as `orbitwatch:c7a17d04e11b` via OIDC (no stored keys) |
+| App | Live CelesTrak catalog (11 objects); ISS at 51.0° N, **419.7 km**; `/conjunctions` found 12 close approaches within 200 km in 3 h |
+| Pod security | runs as uid 10001, root filesystem read-only, IMDS token request **times out** (hop limit 1) |
+
+Evidence: [`docs/screenshots/`](docs/screenshots/) (00-bootstrap to 08-scale-out-and-consolidate).
 
 ## Run it
 
@@ -103,6 +108,9 @@ Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform
 |---|---|---|
 | First CI run failed Checkov `CKV_AWS_394` | `aws_availability_zones` returned "first 3 available AZs", a set that can change when AWS adds a zone and would make Terraform re-plan the subnets | Pinned the AZs by name in `var.availability_zones` (validated to exactly 3) and removed the data source |
 | First `app-ci` run could not start the build job: `Unable to resolve action aquasecurity/trivy-action@0.28.0` | After the March 2026 supply-chain compromise of trivy-action tags, the old un-prefixed tags were removed | Pinned `trivy-action` to the full commit SHA of `v0.36.0`, so a moved or deleted tag can never change what CI runs |
+| Platform plan failed: `could not login to OCI registry "public.ecr.aws"`, `The stub received bad data` | The Helm provider logged in to ECR Public and tried to save the token in Windows Credential Manager, which rejected it as too long | Removed the login; the Karpenter chart is public and is pulled anonymously |
+| A manually started `app-ci` run would pass without pushing an image | The AWS login and push steps only ran on `push` events, so `workflow_dispatch` skipped them | The steps now run for any event except `pull_request`, still only on `main` |
+| Karpenter launched `m1.medium` Spot nodes during scale-out | The NodePool allowed any generation in the t/m/c families, so the cheapest Spot offer was a 2006-era Xen instance | Added `instance-generation > 2` to the NodePool, so only current Nitro-based types are used |
 
 ## Cost
 

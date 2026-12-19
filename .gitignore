@@ -27,3 +27,8 @@ kubeconfig*
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Local Claude Code notes
+CLAUDE.md
+.claude/
+.logs/

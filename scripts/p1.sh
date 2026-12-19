@@ -69,7 +69,7 @@ vars)
   KV=$(helm show chart oci://public.ecr.aws/karpenter/karpenter 2>/dev/null | awk '/^version:/{print $2}')
   [ -n "$KV" ] || die "could not read the Karpenter chart version"
   echo "Newest Karpenter chart: $KV"
-  EKSV=$(aws eks describe-cluster-versions --query "clusterVersions[?status=='STANDARD_SUPPORT'].clusterVersion" --output text)
+  EKSV=$(aws eks describe-cluster-versions --query "clusterVersions[?status=='STANDARD_SUPPORT'].clusterVersion" --output text | tr -s '[:space:]' ' ')
   echo "EKS standard-support versions: $EKSV"
   # karpenter.sh/docs/upgrading/compatibility: k8s version -> minimum Karpenter minor
   KMIN=$(echo "$KV" | cut -d. -f2); K8S=""
@@ -92,7 +92,13 @@ plan)
   B=$(tf bootstrap output -raw state_bucket) || die "run bootstrap first"
   c "terraform -chdir=terraform/platform init -input=false -no-color -backend-config=bucket=$B | grep -E 'Successfully|Error|initialized'"
   c "terraform -chdir=terraform/platform validate -no-color" || die "validate failed"
-  c "terraform -chdir=terraform/platform plan -input=false -no-color -out=tfplan > $LOGDIR/platform-plan.txt 2>&1; grep -E '^Plan:|Error' $LOGDIR/platform-plan.txt"
+  for try in 1 2 3; do
+    rm -f terraform/platform/tfplan
+    c "terraform -chdir=terraform/platform plan -input=false -no-color -out=tfplan > $LOGDIR/platform-plan.txt 2>&1; grep -E '^Plan:|^Error' $LOGDIR/platform-plan.txt"
+    grep -q '^Error' "$LOGDIR/platform-plan.txt" || break
+    rm -f terraform/platform/tfplan; echo "plan hit an error (try $try of 3); retrying in 20 s"; sleep 20
+  done
+  [ -f terraform/platform/tfplan ] || die "plan failed: see the Error lines above"
   c "grep -E '^  # .* will be created' $LOGDIR/platform-plan.txt | sed -E 's/^  # (module\\.[a-z_]+)?.*/\\1/' | sort | uniq -c | sort -rn"
   ok "Plan saved (not applied yet)"
   ;;
@@ -121,9 +127,13 @@ connect)
 ci)
   hdr "1.8 CI builds, scans and pushes the image"; login
   c "gh variable set AWS_ROLE_ARN --body \"\$(terraform -chdir=terraform/bootstrap output -raw github_ci_role_arn)\" && gh variable set AWS_REGION --body us-east-1 && gh variable list"
-  c "gh workflow run app-ci --ref main && sleep 8"
-  ID=$(gh run list --workflow app-ci --limit 1 --json databaseId -q '.[0].databaseId')
-  c "gh run watch $ID --exit-status --interval 15 > /dev/null; gh run view $ID"
+  # Re-run the newest push build: it picks up the role variable set above, no new commit needed
+  read -r ID SHA < <(gh run list --workflow app-ci --branch main --event push --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"')
+  [ -n "$ID" ] || die "no app-ci push run found on main"
+  c "gh run rerun $ID" || die "could not re-run app-ci"
+  for i in $(seq 1 30); do [ "$(gh run view "$ID" --json status -q .status)" != completed ] && break; sleep 2; done
+  c "gh run watch $ID --exit-status --interval 15 > /dev/null; R=\$?; gh run view $ID; exit \$R" || die "app-ci failed"
+  aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="${SHA:0:12}" >/dev/null || die "image ${SHA:0:12} is not in ECR"
   c "aws ecr describe-images --repository-name orbitwatch --query 'sort_by(imageDetails,&imagePushedAt)[-1].{tag:imageTags[0],pushed:imagePushedAt,scan:imageScanStatus.status}' --output table"
   ok "Image in ECR"
   ;;
@@ -156,7 +166,7 @@ security)
   hdr "1.11 pod security proof"
   c "kubectl -n orbitwatch exec deploy/orbitwatch -- id"
   c "kubectl -n orbitwatch exec deploy/orbitwatch -- sh -c 'touch /app/x'; echo \"exit=\$?\""
-  c "kubectl -n orbitwatch exec deploy/orbitwatch -- python -c \"import urllib.request as u; u.urlopen(u.Request('http://169.254.169.254/latest/api/token', method='PUT', headers={'X-aws-ec2-metadata-token-ttl-seconds':'60'}), timeout=3)\" 2>&1 | tail -1; echo \"exit=\${PIPESTATUS[0]}\""
+  c "kubectl -n orbitwatch exec deploy/orbitwatch -- python -c \"import urllib.request as u; u.urlopen(u.Request('http://169.254.169.254/latest/api/token', method='PUT', headers={'X-aws-ec2-metadata-token-ttl-seconds':'60'}), timeout=3)\" 2>&1 | grep -E 'Error|timed out|^command' | tail -2; echo \"exit=\${PIPESTATUS[0]}\""
   ok "Non-root, read-only, no IMDS"
   ;;
 
@@ -190,5 +200,8 @@ down)
 esac
 }
 
-run "$@" 2>&1 | tee >(sed -E 's/\x1b\[[0-9;]*m//g' > "$LOG")
+# Hide account IDs and IPs on screen (screenshots) and in the log; teardown stays raw so its prompt shows.
+if [ "$STEP" = down ]; then run "$@"; exit $?; fi
+run "$@" 2>&1 | sed -u -E 's/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<acct>\2/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\/32/<your-ip>\/32/g' \
+  | tee >(sed -E 's/\x1b\[[0-9;]*m//g' > "$LOG")
 exit "${PIPESTATUS[0]}"

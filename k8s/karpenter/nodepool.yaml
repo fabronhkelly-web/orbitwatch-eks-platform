@@ -23,6 +23,9 @@ spec:
         - key: karpenter.k8s.aws/instance-category
           operator: In
           values: ["t", "m", "c"]
+        - key: karpenter.k8s.aws/instance-generation
+          operator: Gt
+          values: ["2"]                      # no previous-generation (pre-Nitro) types like m1/t2
         - key: karpenter.k8s.aws/instance-size
           operator: In
           values: ["medium", "large"]
