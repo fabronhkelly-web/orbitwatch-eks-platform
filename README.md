@@ -18,29 +18,47 @@ with written postmortems, ML model serving, and tested backup/restore.
 | Phase | What it adds | Status |
 |---|---|---|
 | 1. Foundation | Terraform remote state (S3 native locking), VPC, EKS with KMS-encrypted secrets and audit logs, Karpenter on Spot, ECR, app CI with Trivy, GitHub OIDC | ✅ Done |
-| 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | 🔨 In progress |
+| 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | ✅ Done |
 | 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ⏳ Planned |
 | 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts | ⏳ Planned |
 | 5. Game day | Injected failures, incident response, blameless postmortems with root cause | ⏳ Planned |
 | 6. ML serving | Orbit-anomaly model with MLflow versioning and model metrics | ⏳ Planned |
 | 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
 
-## Architecture (phase 1)
+## Architecture (phases 1 and 2)
 
 ```mermaid
 flowchart LR
   dev[git push main] --> gha[GitHub Actions<br/>ruff, pytest, Trivy]
-  gha -- OIDC, no keys --> ecr[(ECR<br/>immutable tags)]
+  gha -- "push (OIDC, no keys)" --> ecr[(ECR<br/>immutable tags)]
+  gha -- "cosign sign + verify<br/>(keyless)" --> ecr
+  gha -- "commit new image.tag" --> git[(Git main<br/>deploy/helm/orbitwatch)]
   subgraph vpc[VPC, 3 AZs]
     subgraph eks[EKS]
-      sys[system node group<br/>add-ons + Karpenter]
-      karp[Karpenter] -- launches Spot/on-demand --> apps[app nodes]
-      apps --> pods[OrbitWatch pods]
+      subgraph sys[system node group]
+        argocd[Argo CD]
+        rollouts[Argo Rollouts]
+        prom[Prometheus]
+        karp[Karpenter]
+      end
+      subgraph apps[app nodes, Spot first]
+        stable[stable pods]
+        canary[canary pods]
+        load[load generator]
+      end
     end
     nat[NAT gateway]
   end
-  ecr --> pods
-  pods -- TLE download --> nat --> celestrak[(CelesTrak)]
+  git -- "polled every 60 s" --> argocd
+  argocd -- sync --> rollouts
+  rollouts -- "20% → 50% → 100%<br/>or abort to 0%" --> canary
+  rollouts --> stable
+  load --> stable & canary
+  prom -- scrape --> stable & canary
+  rollouts -- "canary success rate ≥ 95%?" --> prom
+  karp -- launches --> apps
+  ecr --> stable & canary
+  stable & canary -- TLE download --> nat --> celestrak[(CelesTrak)]
 ```
 
 ## The app
@@ -57,7 +75,7 @@ If CelesTrak is unreachable the API keeps the last good catalog (or a bundled sy
 outage degrades the service instead of taking it down. `FAULT_ERROR_RATE` and `FAULT_LATENCY_MS` inject failures
 for the canary and game-day phases.
 
-## Security choices (phase 1)
+## Security choices
 
 | Control | How |
 |---|---|
@@ -67,7 +85,8 @@ for the canary and game-day phases.
 | Node hardening | IMDSv2 only, hop limit 1 (pods can't read node credentials), encrypted gp3 volumes, SSM instead of SSH |
 | Workload hardening | Non-root UID, read-only root filesystem, all capabilities dropped, seccomp RuntimeDefault, Pod Security "restricted" on the namespace |
 | Audit | EKS control-plane audit logs and VPC flow logs to CloudWatch; Kubernetes secrets envelope-encrypted with KMS |
-| Supply chain | Immutable image tags, ECR scan on push, Trivy gate on fixable HIGH/CRITICAL, Checkov on Terraform/K8s/Dockerfile/workflows |
+| Signed releases | cosign keyless: the signature is tied to this repository's `app-ci` workflow on `main`, so there is no signing key to store or leak. Signed by digest. Enforced in the cluster in phase 3 (Kyverno) |
+| Supply chain | Immutable image tags, every GitHub Action pinned by commit SHA, ECR scan on push, Trivy gate on fixable HIGH/CRITICAL, Checkov on Terraform/K8s/Dockerfile/workflows |
 
 ## Results
 
@@ -85,7 +104,33 @@ _Filled in as each phase is completed._
 | App | Live CelesTrak catalog (11 objects); ISS at 51.0° N, **419.7 km**; `/conjunctions` found 12 close approaches within 200 km in 3 h |
 | Pod security | runs as uid 10001, root filesystem read-only, IMDS token request **times out** (hop limit 1) |
 
-Evidence: [`docs/screenshots/`](docs/screenshots/) (00-bootstrap to 08-scale-out-and-consolidate).
+Evidence: [`docs/screenshots/`](docs/screenshots/), 00-bootstrap to 09-teardown.
+
+### Phase 2 (run 2026-12-19)
+| Check | Result |
+|---|---|
+| Platform | 94 resources in 15 min 27 s, now with Argo CD 3.6.6, Argo Rollouts 1.11.0 and Prometheus 3.17.0 on the same two t3.medium system nodes |
+| GitOps | One Argo CD Application applied; app Synced and Healthy in **65 s**, including new Spot nodes |
+| Good release (2.0.0 → 2.0.1) | `git push` to 100% of traffic in **401 s** with no `kubectl`: 110 s for CI, signing and the Git bump, 28 s until Argo CD synced, 263 s of canary |
+| Canary analysis | 2 runs (at 20% and 50%), 6 of 6 measurements at 100% success |
+| Bad release (30% injected errors) | **Rolled back automatically 174 s after the push**, 98 s after the canary started. The analysis measured 75.0% and 76.4% success against a 95% minimum |
+| Impact of the bad release | It never got past one canary pod. The stable version answered 100% of its requests, with never fewer than 4 ready pods |
+| Image signing | `cosign verify` passes for the running image; the same image re-pushed unsigned is refused (`no signatures found`) |
+| CI | 11 pytest tests, Trivy and Checkov pass (Checkov: 302 checks passed, 0 failed, 11 justified skips) |
+
+The canary shares traffic by pod count, so "20%" is one pod out of five. Exact percentages need a load balancer,
+which comes in phase 3.
+
+| Evidence | Shows |
+|---|---|
+| [10-addons-running](docs/screenshots/10-addons-running.png) | Argo CD, Argo Rollouts and Prometheus pods and chart versions |
+| [11-rollouts-dashboard](docs/screenshots/11-rollouts-dashboard.png) | All canary steps done, and the rolled-back revision with no pods |
+| [12-canary-progressing](docs/screenshots/12-canary-progressing.png) | Push, CI, Git bump, then the canary timeline to 100% |
+| [13-canary-success](docs/screenshots/13-canary-success.png) | Both analysis runs successful, release 2.0.1 live |
+| [14-bad-release-auto-rollback](docs/screenshots/14-bad-release-auto-rollback.png) | Failed analysis, abort and rollback |
+| [15-cosign-verify](docs/screenshots/15-cosign-verify.png) | Signed image accepted, unsigned image refused |
+| [16-ci-sign-and-bump](docs/screenshots/16-ci-sign-and-bump.png) | The CI run that built, signed and released 2.0.1 |
+| [17-argocd-app-tree](docs/screenshots/17-argocd-app-tree.png) | Everything Argo CD manages, Synced and Healthy |
 
 ## Run it
 
@@ -116,6 +161,12 @@ Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform
 | A manually started `app-ci` run would pass without pushing an image | The AWS login and push steps only ran on `push` events, so `workflow_dispatch` skipped them | The steps now run for any event except `pull_request`, still only on `main` |
 | Karpenter launched `m1.medium` Spot nodes during scale-out | The NodePool allowed any generation in the t/m/c families, so the cheapest Spot offer was a 2006-era Xen instance | Added `instance-generation > 2` to the NodePool, so only current Nitro-based types are used |
 | Teardown hung for 30 min deleting the EC2NodeClass | Karpenter 1.15 lists its instance profiles under the `karpenter/` IAM path to clean them up, and the v20 module policy has no `iam:ListInstanceProfiles` (AccessDenied every minute in the controller logs) | Found it in the Karpenter logs; deleted the one instance profile by hand, released the finalizer, finished the destroy (91 destroyed, no orphaned instances). Added the permission, scoped to `instance-profile/karpenter/*`, to the controller policy |
+| Phase 1 CI logs, which are public, showed the AWS account ID | The role ARN was a plain repository variable, and the ECR login and push print the registry URL | Moved the ARN to a secret, added an `::add-mask::` step for the bare account ID, deleted the old logs. The ECR URL is passed to Argo CD as a Helm parameter instead of being committed |
+| Checkov could not see the app's pod spec once it became a Rollout | Checkov has no rules for Argo's `Rollout` kind and skips it silently | `scripts/render-chart.sh` renders the chart and relabels the Rollout as a Deployment for the scan only. That immediately found a missing `imagePullPolicy: Always` (`CKV_K8S_15`) |
+| `terraform-ci` failed with `Permission denied` on a new script | Git on Windows does not record the executable bit | `git update-index --chmod=+x` |
+| GitHub rejected `app-ci.yml` and no jobs ran | A `: ` inside a one-line `run:` is invalid YAML. actionlint caught it, but the push was not gated on the result | Used a block `run: \|`, and lint must now pass before pushing |
+| Reading Prometheus through the Kubernetes API proxy hung | The node security group only lets the control plane reach kubelet and webhook ports, not 9090 or 8080 | Kept the firewall closed; the runner script queries from inside the cluster with `kubectl exec` |
+| The UI check reported failure although the UI returned HTTP 200 | Windows `curl` cannot open `/dev/null` when MSYS path conversion is off | Redirected the output in the shell instead of using `curl -o` |
 
 ## Cost
 
