@@ -260,7 +260,9 @@ ui)
     echo $! >> "$LOGDIR/p2-ui.pids"
   done
   for url in https://localhost:8081 http://localhost:3100; do
-    curl -sk -o /dev/null --retry 15 --retry-delay 1 --retry-connrefused -w "$url -> HTTP %{http_code}\n" "$url" || die "$url does not answer"
+    # Shell redirect, not -o: Windows curl can't open /dev/null with path conversion off
+    curl -skf --retry 15 --retry-delay 1 --retry-connrefused "$url" > /dev/null || die "$url does not answer"
+    echo "$url answers"
   done
   P=$(kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath='{.data.password}' | base64 -d)
   echo "Argo CD user: admin   password: ${P:0:2}**************"
