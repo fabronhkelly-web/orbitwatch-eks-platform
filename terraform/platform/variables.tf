@@ -37,3 +37,14 @@ variable "system_node_instance_type" {
   type        = string
   default     = "t3.medium"
 }
+
+variable "availability_zones" {
+  description = "Three AZs pinned by name so the subnet layout never shifts when AWS adds a zone"
+  type        = list(string)
+  default     = ["us-east-1a", "us-east-1b", "us-east-1c"]
+
+  validation {
+    condition     = length(var.availability_zones) == 3
+    error_message = "Provide exactly three Availability Zones."
+  }
+}

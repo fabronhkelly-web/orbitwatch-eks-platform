@@ -1,5 +1,5 @@
 locals {
-  azs = slice(data.aws_availability_zones.available.names, 0, 3)
+  azs = var.availability_zones
 }
 
 # 3 AZs so Karpenter can find Spot capacity; one NAT gateway to keep the lab cheap

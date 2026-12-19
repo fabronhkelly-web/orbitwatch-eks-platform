@@ -101,6 +101,7 @@ Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform
 
 | Issue | Cause | Fix |
 |---|---|---|
+| First CI run failed Checkov `CKV_AWS_394` | `aws_availability_zones` returned "first 3 available AZs", a set that can change when AWS adds a zone and would make Terraform re-plan the subnets | Pinned the AZs by name in `var.availability_zones` (validated to exactly 3) and removed the data source |
 
 ## Cost
 

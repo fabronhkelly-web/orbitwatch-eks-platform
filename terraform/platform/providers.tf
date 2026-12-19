@@ -28,12 +28,4 @@ provider "helm" {
 # Public ECR (where the Karpenter chart lives) is always us-east-1
 data "aws_ecrpublic_authorization_token" "token" {}
 
-data "aws_availability_zones" "available" {
-  state = "available"
-  filter {
-    name   = "opt-in-status"
-    values = ["opt-in-not-required"]
-  }
-}
-
 data "aws_caller_identity" "current" {}
