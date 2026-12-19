@@ -52,10 +52,10 @@ install_tool() {
 
 ro() { kubectl -n orbitwatch get rollout orbitwatch -o jsonpath="$1" 2>/dev/null; }
 
-# A PromQL query through the API server, so Prometheus needs no port-forward
+# A PromQL query from inside the pod: the node firewall blocks the API server proxy on port 9090
 prom() {
   local q; q=$(python -c 'import sys,urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$1")
-  kubectl get --raw "/api/v1/namespaces/monitoring/services/prometheus-server:80/proxy/api/v1/query?query=$q" \
+  kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget -qO- "http://localhost:9090/api/v1/query?query=$q" \
     | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "no data")'
 }
 
@@ -186,7 +186,7 @@ release-good)
   echo; watch_rollout good "$OLD" "$T0" || { show_analysis "$NEW_HASH"; die "the canary did not succeed"; }
   show_analysis "$NEW_HASH"
   c "kubectl argo rollouts get rollout orbitwatch -n orbitwatch"
-  c "kubectl get --raw /api/v1/namespaces/orbitwatch/services/orbitwatch:80/proxy/; echo"
+  c "kubectl -n orbitwatch exec deploy/loadgen -- curl -s -m 5 http://orbitwatch/; echo"
   echo "CI, signing and Git bump: $((T1 - T0)) s   canary: $((END - CANARY_START)) s   push to 100%: $((END - T0)) s   fewest ready pods: $MIN_READY"
   ok "Release $N is live; nobody ran kubectl"
   ;;
