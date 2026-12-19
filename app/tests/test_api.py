@@ -9,6 +9,7 @@ from datetime import datetime, timezone  # noqa: E402
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
+from orbitwatch import RELEASE  # noqa: E402
 from orbitwatch.catalog import parse_tle_text  # noqa: E402
 from orbitwatch.main import app, catalog  # noqa: E402
 
@@ -26,6 +27,10 @@ def test_health_and_ready(client):
     ready = client.get("/readyz").json()
     assert ready["satellites"] == 3
     assert ready["source"] == "sample"
+
+
+def test_root_shows_the_release(client):
+    assert client.get("/").json()["release"] == RELEASE
 
 
 def test_list(client):

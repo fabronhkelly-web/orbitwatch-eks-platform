@@ -1,5 +1,9 @@
-# App CI: lint + test on every push/PR; on main also build, scan and push to ECR.
+# App CI: lint + test on every push/PR; on main also build, scan, push to ECR, sign the
+# image (cosign keyless) and commit the new tag to deploy/, where Argo CD picks it up.
+# Changes under deploy/ never start this workflow, so the tag commit can't loop.
 #
+# Repository secret:
+#   AWS_ACCOUNT_ID  not a credential; being a secret keeps it out of these public logs
 # Repository variables (Settings -> Secrets and variables -> Actions -> Variables):
 #   AWS_ROLE_ARN  terraform -chdir=terraform/bootstrap output -raw github_ci_role_arn
 #   AWS_REGION    us-east-1
@@ -18,7 +22,7 @@ permissions:
 
 concurrency:
   group: app-ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }} # never stop a release half way
 
 jobs:
   test:
@@ -27,8 +31,8 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -44,12 +48,21 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      id-token: write # OIDC token for AWS (only this job gets it)
+      id-token: write # OIDC token for AWS and cosign (only this job gets it)
+    env:
+      AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }} # masks the account ID in the log
+    outputs:
+      image_tag: ${{ steps.tag.outputs.image_tag }}
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Image tag = short commit SHA
-        run: echo "IMAGE_TAG=$(git rev-parse --short=12 HEAD)" >> "$GITHUB_ENV"
+        id: tag
+        run: |
+          IMAGE_TAG="$(git rev-parse --short=12 HEAD)"
+          echo "IMAGE_TAG=${IMAGE_TAG}" >> "$GITHUB_ENV"
+          echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: docker build -t orbitwatch:${IMAGE_TAG} app
@@ -62,9 +75,14 @@ jobs:
           ignore-unfixed: true
           exit-code: "1"
 
+      - name: Check that the account ID will be masked
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+        run: |
+          test -n "${AWS_ACCOUNT_ID}" || { echo "::error::Secret AWS_ACCOUNT_ID is missing (scripts/p2.sh setup)"; exit 1; }
+
       - name: Configure AWS credentials (OIDC, no keys)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
@@ -72,18 +90,83 @@ jobs:
       - name: Log in to ECR
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
         id: ecr
-        uses: aws-actions/amazon-ecr-login@v2
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47 # v2.2.1
 
       - name: Push (immutable tag)
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+        id: push
         env:
           REGISTRY: ${{ steps.ecr.outputs.registry }}
         run: |
           IMAGE="${REGISTRY}/orbitwatch:${IMAGE_TAG}"
-          if aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="${IMAGE_TAG}" >/dev/null 2>&1; then
+          digest() { aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="${IMAGE_TAG}" --query 'imageDetails[0].imageDigest' --output text; }
+          if OUT="$(digest 2>&1)"; then
             echo "Image ${IMAGE_TAG} already in ECR, skipping push"
-          else
+          elif grep -q ImageNotFoundException <<< "${OUT}"; then
             docker tag "orbitwatch:${IMAGE_TAG}" "${IMAGE}"
             docker push "${IMAGE}"
+          elif grep -q RepositoryNotFoundException <<< "${OUT}"; then
+            # The platform (and its registry) is torn down between sessions to save money
+            echo "::warning::No ECR repository (platform is torn down): built and scanned only, not pushed, signed or released"
+            exit 0
+          else
+            echo "${OUT}"; exit 1
           fi
-          echo "### Pushed \`orbitwatch:${IMAGE_TAG}\`" >> "$GITHUB_STEP_SUMMARY"
+          DIGEST="$(digest)"
+          echo "ref=${REGISTRY}/orbitwatch@${DIGEST}" >> "$GITHUB_OUTPUT"
+          echo "### Pushed \`orbitwatch:${IMAGE_TAG}\` (\`${DIGEST}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Install cosign
+        if: steps.push.outputs.ref != ''
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+
+      # Keyless: Sigstore issues a 10-minute certificate for this workflow's OIDC identity.
+      # There is no signing key to store, leak or rotate.
+      - name: Sign the digest and verify the signature
+        if: steps.push.outputs.ref != ''
+        id: sign
+        env:
+          IMAGE_REF: ${{ steps.push.outputs.ref }}
+        run: |
+          cosign sign --yes "${IMAGE_REF}"
+          cosign verify "${IMAGE_REF}" \
+            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/app-ci\.yml@refs/heads/main$" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com > /dev/null
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "### Signed and verified with cosign (keyless)" >> "$GITHUB_STEP_SUMMARY"
+
+  # The release itself: a one-line commit. Argo CD sees it and starts the canary.
+  bump-manifest:
+    needs: build-scan-push
+    if: needs.build-scan-push.outputs.signed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tag commit (only this job gets it)
+    concurrency:
+      group: bump-manifest
+      cancel-in-progress: false
+    env:
+      IMAGE_TAG: ${{ needs.build-scan-push.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Set image.tag and push
+        run: |
+          if ! git diff --quiet "${GITHUB_SHA}" HEAD -- app; then
+            echo "::notice::main already has newer app code; its own run will release it"; exit 0
+          fi
+          sed -i -E "s/^(  tag: ).*/\1\"${IMAGE_TAG}\"/" deploy/helm/orbitwatch/values.yaml
+          grep -q "^  tag: \"${IMAGE_TAG}\"$" deploy/helm/orbitwatch/values.yaml
+          git diff --quiet && { echo "Already at ${IMAGE_TAG}"; exit 0; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Release orbitwatch ${IMAGE_TAG} [skip ci]"
+          for _ in 1 2 3; do
+            git push origin HEAD:main && exit 0
+            git pull --rebase origin main
+          done
+          exit 1

@@ -27,6 +27,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
+from . import RELEASE
 from .catalog import Catalog
 
 logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
@@ -106,7 +107,8 @@ def metrics():
 
 @app.get("/")
 def root():
-    return {"service": "orbitwatch", "version": VERSION, "satellites": catalog.size, "source": catalog.source}
+    return {"service": "orbitwatch", "release": RELEASE, "version": VERSION,
+            "satellites": catalog.size, "source": catalog.source}
 
 
 @app.get("/satellites")

@@ -5,9 +5,9 @@ name: terraform-ci
 on:
   push:
     branches: [main]
-    paths: ["terraform/**", "k8s/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
   pull_request:
-    paths: ["terraform/**", "k8s/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -20,8 +20,8 @@ jobs:
       matrix:
         stack: [bootstrap, platform]
     steps:
-      - uses: actions/checkout@v4
-      - uses: hashicorp/setup-terraform@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
       - name: terraform fmt
         run: terraform fmt -check -recursive terraform
       - name: terraform init (no backend)
@@ -32,9 +32,11 @@ jobs:
   checkov:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Render the Helm chart
+        run: ./scripts/render-chart.sh rendered
       - name: Checkov (Terraform, Kubernetes, Dockerfile, GitHub Actions)
-        uses: bridgecrewio/checkov-action@v12
+        uses: bridgecrewio/checkov-action@172e92467db810283fc976574dcdd08a704bc432 # v12.3151.0
         with:
           directory: .
           config_file: .checkov.yaml
