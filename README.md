@@ -20,12 +20,12 @@ with written postmortems, ML model serving, and tested backup/restore.
 | 1. Foundation | Terraform remote state (S3 native locking), VPC, EKS with KMS-encrypted secrets and audit logs, Karpenter on Spot, ECR, app CI with Trivy, GitHub OIDC | ✅ Done |
 | 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | ✅ Done |
 | 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ✅ Done |
-| 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods (see [Issues](#issues-hit-and-fixes)) | ⏳ Planned |
+| 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods | ✅ Done |
 | 5. Game day | Injected failures, incident response, blameless postmortems with root cause | ⏳ Planned |
 | 6. ML serving | Orbit-anomaly model with MLflow versioning and model metrics | ⏳ Planned |
 | 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
 
-## Architecture (phases 1 to 3)
+## Architecture (phases 1 to 4)
 
 ```mermaid
 flowchart LR
@@ -41,7 +41,9 @@ flowchart LR
       subgraph sys[system node group]
         argocd[Argo CD]
         rollouts[Argo Rollouts]
-        prom[Prometheus]
+        prom[Prometheus<br/>Alertmanager]
+        graf[Grafana]
+        loki[Loki]
         karp[Karpenter]
         lbc[Load Balancer Controller]
         edns[ExternalDNS]
@@ -52,6 +54,7 @@ flowchart LR
         stable[stable pods]
         canary[canary pods]
         load[load generator]
+        cron[TLE refresh job<br/>every 2 hours]
       end
     end
     nat[NAT gateway]
@@ -71,22 +74,29 @@ flowchart LR
   ecr --> kyv
   kyv -- "admits signed images only" --> apps
   karp -- launches --> apps
-  stable & canary -- TLE download --> nat --> celestrak[(CelesTrak)]
+  cron -- "one download" --> nat --> celestrak[(CelesTrak)]
+  cron -- writes --> cm[(ConfigMap<br/>orbit data)]
+  cm -- mounted file --> stable & canary
+  stable & canary -- "JSON logs (Alloy on each node)" --> loki
+  prom & loki --> graf
+  alb -- "owner's IP only" --> graf
+  prom -- "burn-rate alerts" --> sns[SNS] --> mail[on-call e-mail]
 ```
 
 ## The app
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /satellites` | Catalog (default: CelesTrak "stations" group) |
+| `GET /satellites` | Catalog (CelesTrak "stations" group, from the cache) |
 | `GET /satellites/{norad_id}/position?at=ISO-8601` | Latitude, longitude and altitude, computed with SGP4 (Skyfield) |
 | `GET /conjunctions?threshold_km=50&hours=1` | Pairs that come within the threshold, with time of closest approach |
 | `GET /healthz`, `/readyz` | Liveness (process up) vs readiness (catalog loaded) |
 | `GET /metrics` | Prometheus metrics: requests, latency histogram, catalog size and age. Inside the cluster only; the load balancer answers 404 |
-| `POST /admin/refresh` | Downloads the catalog again, at most once a minute. Needs the admin key in `X-API-Key` |
+| `POST /admin/refresh` | Reads the cached catalog file again. Needs the admin key in `X-API-Key` |
 
-If CelesTrak is unreachable the API keeps the last good catalog (or a bundled synthetic one), so a dependency
-outage degrades the service instead of taking it down. `FAULT_ERROR_RATE` and `FAULT_LATENCY_MS` inject failures
+The API never contacts CelesTrak. One CronJob downloads the orbit data every 2 hours, checks every line's checksum and
+writes it to a ConfigMap that all pods mount. If CelesTrak is down or refuses us, the last good data stays in place and
+its age is visible in `/readyz`, the metrics and an alert. `FAULT_ERROR_RATE` and `FAULT_LATENCY_MS` inject failures
 for the canary and game-day phases.
 
 ## Security choices
@@ -105,6 +115,7 @@ for the canary and game-day phases.
 | Secrets | The admin key lives in Secrets Manager under its own KMS key. Terraform creates it with write-only arguments, so it isn't in the state file. Pods get it as a read-only file, never an environment variable, and it is never logged |
 | Least privilege for add-ons | EKS Pod Identity, one role per add-on: ExternalDNS can change only this hosted zone, External Secrets can read only `orbitwatch/*` |
 | Network policy | Default deny for incoming traffic. Only the load balancer's subnets, the load generator and Prometheus can reach the app. Outgoing traffic is still open |
+| Monitoring access | Grafana needs a login (password from Secrets Manager, no anonymous access or sign-up) and answers one IP address only. Alertmanager's role can publish to one SNS topic. Grafana and Alloy can't read Kubernetes Secrets, which their charts allow by default |
 | Supply chain | Immutable image tags, every GitHub Action pinned by commit SHA, ECR scan on push, Trivy gate on fixable HIGH/CRITICAL, Checkov on Terraform/K8s/Dockerfile/workflows |
 
 ## Results
@@ -182,11 +193,102 @@ The sample shows in some of the screenshots; the cause and the planned fix are i
 | [25-networkpolicy-blocked](docs/screenshots/25-networkpolicy-blocked.png) | Another namespace blocked, allowed callers getting through |
 | [26-teardown](docs/screenshots/26-teardown.png) | The final destroy run and empty leftovers lists |
 
+### Phase 4 (run 2026-12-19 and 20)
+| Check | Result |
+|---|---|
+| Platform | 137 resources in 16 min 15 s, on three t3.medium system nodes instead of two. No PersistentVolumes |
+| GitOps | Policies, app and monitoring are three Argo CD Applications. The app was Synced and Healthy in **86 s** |
+| Orbit data cache | One download by the refresh job served all 4 pods with the 11 live satellites. 0 of 1,141 API log lines mention CelesTrak, and a second run found fresh data and didn't contact it |
+| Metrics and rules | 15 recording rules and 9 alerts loaded, and every dashboard panel returns data |
+| Logs | JSON logs from every pod are searchable in Loki: 1,276 app lines in 5 minutes |
+| Grafana access | 401 without a login. From another IP address Grafana answers 404, while the app on the same load balancer answers 200 |
+| CI | 34 pytest tests, the alert-rule unit tests and 33 Kyverno policy tests pass. Checkov: 550 checks passed, 0 failed, 20 justified skips |
+| Teardown | Pending |
+
+**Alert test.** A release that adds 800 ms to every request went out through Git, the same way as any other release. The
+canary let it through, because its analysis only checks for errors, so catching it was up to the latency SLO.
+
+| Step | Time |
+|---|---|
+| Push → canary starts | 88 s |
+| Push → slow version has 100% of traffic | 450 s |
+| Push → FastBurn alert firing | **611 s** (523 s after the canary started) |
+| Alert firing → accepted by SNS | **10 s** |
+| Revert pushed → good version has 100% of traffic | **69 s** (with `promote --full`, which skips the canary steps) |
+| Revert pushed → FastBurn resolved | **349 s** |
+| Revert pushed → resolved notice accepted by SNS | **374 s** |
+
+Two things to know when reading these numbers:
+
+- **The latency budget is skewed.** The slow release stayed live about 35 minutes longer than the test needed. The alert
+  had gone out on time, but the test script didn't recognise Alertmanager's log line and kept waiting. The script is fixed;
+  the full test has not been run again since. On a cluster with about an hour of history, that pushed the latency budget to
+  about −7,100%. It recovers as good traffic adds up: −650% in the screenshot taken the next morning.
+- **Detection was faster than it would normally be.** The cluster had only about 10 minutes of good traffic before the
+  fault, so the 1-hour window filled quickly. With a full hour of history the same fault takes a few minutes longer to page.
+
+The next morning the alerts caught a real problem: the 07:00 orbit data refresh timed out. The app kept serving the last
+good data (see [Issues](#issues-hit-and-fixes)).
+
+| Evidence | Shows |
+|---|---|
+| [27-catalog-cache](docs/screenshots/27-catalog-cache.png) | One download for the whole cluster, and all 4 pods serving the cached data |
+| [28-grafana-service-dashboard](docs/screenshots/28-grafana-service-dashboard.png) | Service health over 12 hours, with the slow release between 23:00 and midnight |
+| [29-grafana-slo-dashboard](docs/screenshots/29-grafana-slo-dashboard.png) | Burn rates and error budgets. The latency budget is the skewed value explained above |
+| [30-loki-logs](docs/screenshots/30-loki-logs.png) | The app's JSON logs in Grafana |
+| [31-alert-firing](docs/screenshots/31-alert-firing.png) | Alerts firing for the real 07:00 refresh failure, not for the alert test |
+| 32-alert-email | The e-mail for a firing alert (to be added) |
+| 33-alert-resolved | The e-mail when it resolved (to be added) |
+| 34-teardown | The final destroy and empty leftovers lists (to be added) |
+
+## SLOs and alerts
+
+| SLO | Target over 30 days | Error budget | Measured as |
+|---|---|---|---|
+| Availability | 99.5% | 0.5% | Share of requests without a 5xx. Probes and `/metrics` are not counted |
+| Latency | 99% | 1% | Share of `/satellites*` requests under 300 ms |
+
+**Burn rate** is the share of bad requests divided by the error budget. At 1x the budget lasts exactly 30 days; at 14.4x
+it is gone in about 2. Alerting on burn rate instead of a fixed error percentage ties every alert to how much of the
+SLO is at stake: a short blip doesn't page anyone, and a slow leak still gets noticed.
+
+| Alert | Burn rate | Long and short window | Budget spent when it fires | Example for latency |
+|---|---|---|---|---|
+| FastBurn, page | 14.4x | 1 h and 5 min | 14.4 × 1 h / 720 h = 2% | more than 14.4% of requests slow |
+| MediumBurn, page | 6x | 6 h and 30 min | 6 × 6 h / 720 h = 5% | more than 6% slow |
+| SlowBurn, ticket | 1x | 3 d and 6 h | 1 × 72 h / 720 h = 10% | more than 1% slow |
+
+These are the values recommended in the Google SRE workbook. Both windows must be over the limit: the long one shows
+that it matters, the short one that it is still happening, so the alert clears soon after the fix. The rules are written
+by hand as one Helm template over a small table
+([values.yaml](deploy/helm/monitoring/values.yaml)) instead of generated with Sloth: it is one less tool, and the rules
+have their own unit tests ([slo-tests.yaml](deploy/monitoring-tests/slo-tests.yaml)) that run in CI.
+
+Three more alerts cover what SLOs can't see: no reachable pod at all, orbit data older than 6 hours, and a failed refresh
+job.
+
+**Limits of the lab.** Prometheus, Loki, Alertmanager and Grafana keep 24 hours of data in `emptyDir`, because EBS volumes
+created by a claim are not in the Terraform state and would survive a teardown, billing. So the 3-day and 30-day figures
+only see the history there is. Production would use volumes, or S3 behind Loki and Thanos or Mimir.
+
+## On-call
+
+Alerts go from Alertmanager to SNS to e-mail, and again when resolved. Every alert links to its
+[runbook](docs/runbooks/README.md): what it means, what to check (Grafana, PromQL, LogQL), how to roll back, and when to
+escalate. A page repeats every hour; a ticket waits for working hours and is held back while the same SLO is paging.
+
+| Page | Ticket |
+|---|---|
+| Availability [FastBurn](docs/runbooks/OrbitWatchAvailabilityFastBurn.md), [MediumBurn](docs/runbooks/OrbitWatchAvailabilityMediumBurn.md) | Availability [SlowBurn](docs/runbooks/OrbitWatchAvailabilitySlowBurn.md) |
+| Latency [FastBurn](docs/runbooks/OrbitWatchLatencyFastBurn.md), [MediumBurn](docs/runbooks/OrbitWatchLatencyMediumBurn.md) | Latency [SlowBurn](docs/runbooks/OrbitWatchLatencySlowBurn.md) |
+| [OrbitWatchDown](docs/runbooks/OrbitWatchDown.md) | [CatalogStale](docs/runbooks/OrbitWatchCatalogStale.md), [TleRefreshFailed](docs/runbooks/OrbitWatchTleRefreshFailed.md) |
+
 ## Run it
 
 See the phase guides in `docs/`. Short version:
 
-You need a domain with a Route 53 hosted zone; set `domain_name` in `terraform/platform/terraform.tfvars`.
+You need a domain with a Route 53 hosted zone; set `domain_name` in `terraform/platform/terraform.tfvars`, and
+`alert_email` for the alerts. AWS sends a confirmation e-mail first; click its link.
 
 ```bash
 terraform -chdir=terraform/bootstrap init && terraform -chdir=terraform/bootstrap apply
@@ -194,14 +296,15 @@ terraform -chdir=terraform/platform init -backend-config="bucket=$(terraform -ch
 terraform -chdir=terraform/platform apply
 aws eks update-kubeconfig --name orbitwatch --region us-east-1
 kubectl apply -f k8s/karpenter/
-bash scripts/p3.sh gitops    # applies two Argo CD Applications (policies, app); Git does the rest
+bash scripts/p4.sh gitops    # applies three Argo CD Applications (policies, app, monitoring); Git does the rest
 ```
 
 From then on nobody runs `kubectl apply` for the app. A push to `app/` is tested, scanned, signed and committed as a
 new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Argo Rollouts releases it as a canary.
-`scripts/p3.sh` lists the other steps (HTTPS check, good and bad release, secret rotation, policy and network tests, UIs).
+`scripts/p3.sh` lists the release, secret rotation, policy and network tests; `scripts/p4.sh` lists the monitoring steps
+(catalog cache, metrics and logs, alert test, UIs).
 
-Teardown: `bash scripts/p3.sh down`. It removes the app first, so the controllers delete the load balancer and DNS
+Teardown: `bash scripts/p4.sh down`. It removes the app first, so the controllers delete the load balancer and DNS
 records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
 
 ## Issues hit and fixes
@@ -220,15 +323,21 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | GitHub rejected `app-ci.yml` and no jobs ran | A `: ` inside a one-line `run:` is invalid YAML. actionlint caught it, but the push was not gated on the result | Used a block `run: \|`, and lint must now pass before pushing |
 | Reading Prometheus through the Kubernetes API proxy hung | The node security group only lets the control plane reach kubelet and webhook ports, not 9090 or 8080 | Kept the firewall closed; the runner script queries from inside the cluster with `kubectl exec` |
 | The UI check reported failure although the UI returned HTTP 200 | Windows `curl` cannot open `/dev/null` when MSYS path conversion is off | Redirected the output in the shell instead of using `curl -o` |
-| The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts and again every hour, and all pods leave through one NAT gateway IP. One pod got the live data, then all 17 later downloads by the running pods were refused with `403 Forbidden`, for at least two hours. The app did what it was built to do: new pods fell back to the bundled sample, the pod with live data kept it, and all of them stayed ready | **Open, planned for phase 4:** one CronJob downloads the orbit data every 2 hours and caches it, and pods read only the cache, never CelesTrak. Done so far: `/admin/refresh` contacts CelesTrak at most once a minute per pod, including after a failed download |
+| The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts and again every hour, and all pods leave through one NAT gateway IP. One pod got the live data, then all 17 later downloads by the running pods were refused with `403 Forbidden`, for at least two hours. The app did what it was built to do: new pods fell back to the bundled sample, the pod with live data kept it, and all of them stayed ready | **Fixed in phase 4:** one CronJob downloads the orbit data every 2 hours into a ConfigMap, and pods read only that. A run that finds data younger than 1 h 50 min doesn't contact CelesTrak |
 | Teardown stopped: uninstalling Kyverno timed out on its pre-delete hook | The chart's pre-delete jobs run an image from `ghcr.io`. Terraform had already removed the NAT gateway route, because nothing told it Kyverno still needed the internet, so most likely the image could not be pulled | That time: `helm uninstall --no-hooks`, deleted the leftover webhooks, `terraform state rm helm_release.kyverno`, then finished the destroy. Since then `teardown.sh` uninstalls Kyverno and its webhooks before `terraform destroy`, and the hooks are switched off in the Helm values |
 | The first canary through the load balancer lost 18 of 7,713 requests (HTTP 503), and a rollback left 1 ready pod | At promotion and rollback, Argo Rollouts switched which pods the stable and canary Services select. The load balancer then had to register healthy pods again | Switched to Rollouts' ping-pong mode: two fixed Services take turns being stable, so running pods stay registered. Repeat run: 0 of 9,174 failed, never fewer than 4 ready pods |
 | The signature policy would not have been enforced | Kyverno 1.20 no longer enforces the older `ClusterPolicy` kind | Wrote the policies as `ImageValidatingPolicy` and `ValidatingPolicy`, with 33 tests that run in CI |
 | A signature check alone would still admit any public image | It only looks at images from our own ECR repository | Added `restrict-image-sources`: only that repository, plus the load generator's image pinned by digest |
 | Allowing the VPC range in the NetworkPolicy would have allowed every pod | With the VPC CNI, pods get addresses from the VPC range too | Allowed only the public subnets, where the load balancer sits and no pods run |
 | Argo CD showed the policies application as Degraded | Kyverno's reports controller had no permission to read `pods/ephemeralcontainers`, which the policies cover | Added that one read permission in the Helm values |
+| An IP allowlist for Grafana would have locked the public app too | Both share one load balancer, and the controller's `inbound-cidrs` setting applies to a whole listener port, not to one host | Put a source-IP condition on Grafana's own listener rule. Other addresses get a 404, and the app stays public |
+| The `loki` chart from Grafana's repository was no longer the open-source one | That chart is now for Grafana Enterprise Logs | Switched to the `grafana-community/loki` chart, pinned by version |
+| The alert test reported "no alert was sent" and left the slow release live about 35 minutes too long | The alert had been delivered on time. The script looked for a log wording that Alertmanager 0.35 doesn't use | It now matches the real log line, gives up 5 minutes after the alert fires, and always reverts the fault |
+| The canary promoted a release that was 800 ms slower | Its analysis checks only the share of failed requests | By design for this test; the latency SLO caught it. A latency check in the analysis would stop such a release earlier |
+| The 07:00 orbit data refresh failed on 2026-12-20 and two alerts fired | `ReadTimeout`: most likely CelesTrak didn't answer within the job's 30 s limit. An earlier run that night had already taken 29 s. The job makes one attempt only, because repeated downloads get an address blocked. No user impact: all pods kept serving the 05:00 data | **Open, Phase 5 postmortem** |
 
 ## Cost
 
-About $8–12 per day while the cluster is up (EKS control plane $0.10/h, NAT gateway, two t3.medium system nodes,
-Spot app nodes), plus a little for the load balancer since phase 3. Torn down between sessions.
+About $9–13 per day while the cluster is up: EKS control plane ($0.10/h), NAT gateway, load balancer, Spot app nodes and
+three t3.medium system nodes. The third node came with monitoring in phase 4 and adds about $1 per day. Torn down between
+sessions.
