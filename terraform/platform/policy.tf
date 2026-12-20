@@ -72,6 +72,11 @@ resource "helm_release" "kyverno" {
     reportsController = {
       nodeSelector = local.system_nodes
       resources    = { requests = { cpu = "50m", memory = "96Mi" }, limits = { memory = "256Mi" } }
+      # Read access to what the policies match. Pods are covered by the built-in "view" role,
+      # this sub-resource is not, and without it the policies never report Ready.
+      rbac = {
+        clusterRole = { extraResources = [{ apiGroups = [""], resources = ["pods/ephemeralcontainers"] }] }
+      }
     }
 
     # Only needed for generate, mutate-existing and cleanup policies; there are none
