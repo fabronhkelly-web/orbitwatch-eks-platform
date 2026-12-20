@@ -18,47 +18,6 @@ PHASE=4 STEP=${1:-}
 
 ALERT=OrbitWatchLatencyFastBurn
 
-# A LogQL metric query: prints its first value, or 0
-loki_count() {
-  in_cluster -G --data-urlencode "query=$1" "$LOKI_URL/loki/api/v1/query" \
-    | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)' | tr -d '\r'
-}
-
-alert_state() {  # $1 = alert name. Prints pending, firing or inactive; nothing if Prometheus didn't answer
-  in_cluster "$PROM_URL/api/v1/alerts" | python -c 'import json,sys
-s=[a["state"] for a in json.load(sys.stdin)["data"]["alerts"] if a["labels"]["alertname"]==sys.argv[1]]
-print("firing" if "firing" in s else s[0] if s else "inactive")' "$1" 2>/dev/null | tr -d '\r'
-}
-
-# Alertmanager's log line for a delivered e-mail about $ALERT. $1 = since (RFC 3339). The line
-# doesn't say if it was about firing or resolved, so ask only for the time that matters
-sns_sent() {
-  kubectl -n monitoring logs alertmanager-kps-alertmanager-0 -c alertmanager --since-time="$1" 2>/dev/null \
-    | grep 'Notify success' | grep -F "alerts=\"$ALERT: " | head -1
-}
-
-confirmed_subscription() {
-  local topic arn
-  topic=$(tf platform output -raw alerts_topic) || return 1
-  arn=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$topic')].TopicArn | [0]" --output text | tr -d '\r')
-  grep -q 'arn:aws:sns' <<< "$(aws sns list-subscriptions-by-topic --topic-arn "$arn" --query 'Subscriptions[].SubscriptionArn' --output text)"
-}
-
-# Put Git back to normal. Safe to call twice
-revert_fault() {
-  [ -n "${BAD:-}" ] || return 0
-  sync_main
-  git revert --no-edit "$BAD" > /dev/null || die "revert failed: FAULT_LATENCY_MS is still set on main"
-  [ -n "${COMMIT_TRAILER:-}" ] && git commit -q --amend -m "$(git log -1 --format=%B)" -m "$COMMIT_TRAILER"
-  git push -q origin HEAD:main || die "push of the revert failed: FAULT_LATENCY_MS is still set on main"
-  BAD=""
-}
-
-stamp() { printf '%s  +%4ds  %s\n' "$(date +%T)" "$(( $(date +%s) - T0 ))" "$1"; }
-
-# HTTP status only. Not -o /dev/null: Windows curl can't open it with path conversion off
-status_of() { curl -s -m 15 -w '%{http_code}' "$@" | tail -c 3; }
-
 run() {
 case "$STEP" in
 rebuild)
@@ -221,6 +180,8 @@ alert-test)
   in_cluster "$AM_URL/api/v2/alerts" | python -c 'import json,sys
 for a in json.load(sys.stdin):
     if a["labels"].get("service")=="orbitwatch": print("  ",a["labels"]["alertname"],a["status"]["state"])'
+  # For p5.sh gd1
+  printf '%s\n' "SYNC=$SYNC" "FIRING=$FIRING" "MAILED=$MAILED" "REVERT=$TR" "FIXED=$FIXED" "CLEARED=$CLEARED" > "$LOGDIR/alert-test.env"
   ok "Detected, e-mailed, rolled back and resolved. Check your inbox for both e-mails"
   ;;
 

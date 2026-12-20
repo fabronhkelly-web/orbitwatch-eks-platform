@@ -4,6 +4,8 @@ metadata:
   name: orbitwatch
   namespace: {{ .Release.Namespace }}
 spec:
-  minAvailable: 1 # Karpenter consolidation never takes every pod at once
+  # One pod at a time, for consolidation, Spot interruptions and drains. It was 1 until phase 5:
+  # then a drain could take three of the four pods at once.
+  minAvailable: {{ max 1 (sub (int .Values.replicas) 1) }}
   selector:
     matchLabels: { app: orbitwatch }

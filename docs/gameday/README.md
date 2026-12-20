@@ -1,0 +1,69 @@
+# Game day
+
+Five planned failures on the running platform. Each one has a hypothesis written down **before** the run, a controlled
+fault, a response that follows the runbook, and measured times. A wrong hypothesis is the useful outcome: it shows
+something we believed about the platform that isn't true.
+
+## Rules of engagement
+- **Lab only.** This cluster has no real users. The load generator and a sampler outside the cluster stand in for them.
+- **Roles.** On call: the owner, who gets the alert e-mails. Injecting faults and keeping the record: Claude Code, with
+  `scripts/p5.sh`.
+- **One at a time.** A scenario starts only from steady state: 4 app pods ready, no alert pending or firing, every
+  Deployment complete. `p5.sh` checks this and refuses to start otherwise.
+- **Faults go through Git** (or Terraform, for the Spot interruption) and are reverted the same way. The exception is
+  scenario 5, where going around Git is the point.
+- **Every fault is undone when the script ends**, also when it fails or is interrupted.
+
+**Abort** and revert at once when:
+- no app pod has been ready for a minute, or
+- a scenario has run 15 minutes past its expected end, or
+- anything outside the cluster is affected, or costs rise beyond the known few cents.
+
+## How the times are measured
+All of them count from the moment the fault takes effect, not from the push that caused it.
+
+| | Ends when |
+|---|---|
+| **TTD**, time to detect | The first alert fires, or the component that should handle it reacts (Karpenter in scenario 2) |
+| **TTM**, time to mitigate | The cause is gone or users are no longer exposed to it |
+| **TTR**, time to recover | Steady state again, alerts resolved |
+
+**Budget spent** is the share of the 30-day error budget used by the scenario, assuming normal traffic for the whole
+month. Prometheus's own "budget remaining" isn't used: on a cluster a few hours old, a short fault looks enormous.
+Timelines come from `scripts/timeline.sh`, not from memory.
+
+## Scenarios and hypotheses
+
+| # | Fault | Hypothesis |
+|---|---|---|
+| 1 | **Slow release.** `FAULT_LATENCY_MS: "800"` through Git | The canary analysis lets it through, because it only checks errors. `OrbitWatchLatencyFastBurn` pages within 10 minutes of the canary's start. The fixed test script reverts at once, so far less latency budget is spent than in phase 4 |
+| 2 | **Spot interruption.** AWS FIS sends a real 2-minute warning to one app node | Karpenter reads the warning from its queue, drains the node and has a replacement Ready before the node is gone. At least 3 app pods stay ready. No 5xx at the load balancer |
+| 3 | **Loss of one Availability Zone** (simulated). Every node in it is drained, and Karpenter may not use it | The app's pods move to the other two zones within the SLO. Prometheus, Grafana and Argo CD come back by themselves. We expect at least one surprise: most add-ons have one replica, and their data is in `emptyDir` |
+| 4 | **CelesTrak unreachable.** A NetworkPolicy blocks only the refresh job's way to the internet | The job fails within seconds with `stage=celestrak`. `OrbitWatchTleRefreshFailed` fires and is e-mailed after 10 minutes. The app serves the cache with no 5xx, and `OrbitWatchCatalogStale` stays quiet |
+| 5 | **Unauthorised change and shell access.** An unsigned image, a `:latest` image, then a shell that reads the admin key file | Both deployments are refused, and `OrbitWatchPolicyDenied` shows it within 2 minutes. The shell is **not** prevented, but the audit log names who, what, when and from where within 5 minutes |
+
+## What writing the hypotheses already changed
+- **Scenario 2:** "at least 3 pods stay ready" wasn't true. The disruption budget allowed three of the four pods to be
+  evicted at once. It now allows one at a time.
+- **Scenario 4:** the plan was to start the refresh job by hand. A run started by hand that fails never fires the alert,
+  which only looks at scheduled runs. The scenario moves the schedule instead.
+- **Runbook:** it said a successful run by hand doesn't clear that alert. It does. Corrected.
+
+## Results
+
+| # | TTD | TTM | TTR | Fewest ready pods | 5xx at the load balancer | Budget spent | Hypothesis |
+|---|---|---|---|---|---|---|---|
+| 1 | | | | | | | not run yet |
+| 2 | | | | | | | not run yet |
+| 3 | | | | | | | not run yet |
+| 4 | | | | | | | not run yet |
+| 5 | | | | | | | not run yet |
+
+Phase 4, to compare with scenario 1: firing 523 s after the canary started, and the slow release stayed live about 35
+minutes longer than needed because of a bug in the test script.
+
+## Run it
+```bash
+bash scripts/p5.sh steady   # the baseline
+bash scripts/p5.sh gd1      # ... to gd5, one at a time
+```

@@ -15,3 +15,19 @@ spec:
       path: /metrics
       interval: 10s
       scrapeTimeout: 5s
+---
+# Kyverno's admission metrics, for OrbitWatchPolicyDenied. Here and not in Kyverno's Helm values,
+# because the ServiceMonitor kind doesn't exist yet when Terraform installs Kyverno.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: kyverno
+  namespace: {{ .Release.Namespace }}
+spec:
+  namespaceSelector: { matchNames: [kyverno] }
+  selector:
+    matchLabels: { app.kubernetes.io/part-of: kyverno, app.kubernetes.io/component: admission-controller }
+  endpoints:
+    - port: metrics-port
+      interval: 15s # an alert within 2 minutes of the refusal
+      scrapeTimeout: 10s

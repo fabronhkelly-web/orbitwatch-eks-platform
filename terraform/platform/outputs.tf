@@ -47,3 +47,8 @@ output "certificate_arn" {
 output "admin_key_secret" {
   value = aws_secretsmanager_secret.admin_key.name
 }
+
+output "fis_spot_template" {
+  description = "FIS experiment template for game day 2"
+  value       = aws_fis_experiment_template.spot_interruption.id
+}

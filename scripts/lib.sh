@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by p2.sh, p3.sh and p4.sh (sourced, not run). The caller sets PHASE and STEP.
+# Shared by p2.sh to p5.sh and timeline.sh (sourced, not run). The caller sets PHASE and STEP.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 export AWS_PROFILE=${AWS_PROFILE:-aws-lab} AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 export PATH="$HOME/bin:$PATH"
@@ -76,7 +76,7 @@ sys.exit(not pods or any("AWS_CONTAINER_CREDENTIALS_FULL_URI" not in json.dumps(
 # curl from the load generator's pod, for cluster-internal URLs. The node firewall blocks the
 # API server's proxy on these ports, and the monitoring images have no shell to exec into
 in_cluster() { kubectl -n orbitwatch exec deploy/loadgen -- curl -s -m 20 "$@"; }
-# shellcheck disable=SC2034 # the last two are used by p4.sh
+# shellcheck disable=SC2034 # used by the scripts that source this
 PROM_URL=http://kps-prometheus.monitoring:9090 AM_URL=http://kps-alertmanager.monitoring:9093 LOKI_URL=http://loki.monitoring:3100
 
 # First value of a PromQL query
@@ -126,10 +126,84 @@ alb_canary_weight() {
     | tr -d '\r' | awk -v t="$TG_CANARY" '$1==t{w=$2} END{print w+0}'
 }
 
+# A LogQL metric query: prints its first value, or 0
+loki_count() {
+  in_cluster -G --data-urlencode "query=$1" "$LOKI_URL/loki/api/v1/query" \
+    | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else 0)' | tr -d '\r'
+}
+
+alert_state() {  # $1 = alert name. Prints pending, firing or inactive; nothing if Prometheus didn't answer
+  in_cluster "$PROM_URL/api/v1/alerts" | python -c 'import json,sys
+s=[a["state"] for a in json.load(sys.stdin)["data"]["alerts"] if a["labels"]["alertname"]==sys.argv[1]]
+print("firing" if "firing" in s else s[0] if s else "inactive")' "$1" 2>/dev/null | tr -d '\r'
+}
+
+# Alertmanager's log line for a delivered e-mail about $ALERT. $1 = since (RFC 3339). The line
+# doesn't say if it was about firing or resolved, so ask only for the time that matters
+sns_sent() {
+  kubectl -n monitoring logs alertmanager-kps-alertmanager-0 -c alertmanager --since-time="$1" 2>/dev/null \
+    | grep 'Notify success' | grep -F "alerts=\"$ALERT: " | head -1
+}
+
+confirmed_subscription() {
+  local topic arn
+  topic=$(tf platform output -raw alerts_topic) || return 1
+  arn=$(aws sns list-topics --query "Topics[?ends_with(TopicArn, ':$topic')].TopicArn | [0]" --output text | tr -d '\r')
+  grep -q 'arn:aws:sns' <<< "$(aws sns list-subscriptions-by-topic --topic-arn "$arn" --query 'Subscriptions[].SubscriptionArn' --output text)"
+}
+
+# Put Git back to normal: revert commit $BAD. Safe to call twice
+revert_fault() {
+  [ -n "${BAD:-}" ] || return 0
+  sync_main
+  git revert --no-edit "$BAD" > /dev/null || die "revert failed: the fault is still on main"
+  [ -n "${COMMIT_TRAILER:-}" ] && git commit -q --amend -m "$(git log -1 --format=%B)" -m "$COMMIT_TRAILER"
+  git push -q origin HEAD:main || die "push of the revert failed: the fault is still on main"
+  BAD=""
+}
+
+stamp() { printf '%s  +%4ds  %s\n' "$(date +%T)" "$(( $(date +%s) - T0 ))" "$1"; }
+
+# HTTP status only. Not -o /dev/null: Windows curl can't open it with path conversion off
+status_of() { curl -s -m 15 -w '%{http_code}' "$@" | tail -c 3; }
+
+# Try to create a pod that meets Pod Security "restricted", so only Kyverno can object.
+# $1 = name  $2 = image  $3 = resources (YAML flow)  $4 = extra kubectl argument
+try_pod() {
+  printf '\n\033[1;36m$ kubectl create -f - %s  # pod "%s", image %s, resources %s\033[0m\n' "${4:-}" "$1" "$2" "$3"
+  kubectl create ${4:+"$4"} -f - <<Y 2>&1
+apiVersion: v1
+kind: Pod
+metadata: { name: $1, namespace: orbitwatch }
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
+  containers:
+    - name: c
+      image: "$2"
+      command: ["sleep", "60"]
+      resources: $3
+      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
+Y
+}
+expect_denied() {  # $1 = the policy that must be named; rest as try_pod
+  local out; out=$(try_pod "${@:2}"); printf '%s\n' "$out"
+  if ! grep -q 'denied the request' <<< "$out" || ! grep -q "$1" <<< "$out"; then
+    kubectl -n orbitwatch delete pod "$2" --ignore-not-found --wait=false > /dev/null
+    die "$2 was not refused by $1"
+  fi
+}
+
 # Hide account IDs and IPs on screen (screenshots) and in the log; teardown stays raw so its prompt shows
 main() {
   if [ "$STEP" = down ]; then run "$@"; exit $?; fi
-  run "$@" 2>&1 | sed -u -E 's/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<acct>\2/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\/32/<your-ip>\/32/g' \
+  # Phase 5 shows audit records and node names: hide every address and the person's name too
+  local extra=()
+  [ "$PHASE" = 5 ] && extra=(-e 's/\bip-[0-9]+-[0-9]+-([0-9]+-[0-9]+)(\.ec2\.internal)?/node-\1/g'
+    -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[[:alnum:]_.+-]+@[[:alnum:]-]+(\.[[:alnum:]-]+)+/<email>/g'
+    -e 's/(assumed-role\/[^/ "]+\/)[^ ",}]+/\1<user>/g')
+  run "$@" 2>&1 | sed -u -E -e 's/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<acct>\2/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\/32/<your-ip>\/32/g' "${extra[@]}" \
     | tee >(sed -E 's/\x1b\[[0-9;]*m//g' > "$LOG")
   exit "${PIPESTATUS[0]}"
 }

@@ -49,3 +49,24 @@ spec:
             summary: "OrbitWatch: the orbit data refresh job failed"
             description: The last run of the CronJob orbitwatch-tle-refresh did not succeed. The old data is still served.
             runbook_url: {{ .Values.runbooks }}/OrbitWatchTleRefreshFailed.md
+
+        # Kyverno refused something in the app's namespace. Not increase(): a counter's first
+        # series appears already at 1, increase() sees no change, and the first refusal, the one
+        # that matters, would be missed. Comparing with 10 minutes ago, and 0 if there was nothing,
+        # catches it. The "up" guard keeps quiet while there is no "10 minutes ago" to compare with.
+        - alert: OrbitWatchPolicyDenied
+          expr: |
+            (
+              sum(kyverno_admission_requests_total{resource_namespace="{{ $ns }}",request_allowed="false"})
+              -
+              (sum(kyverno_admission_requests_total{resource_namespace="{{ $ns }}",request_allowed="false"} offset 10m) or vector(0))
+            ) > 0
+            and on ()
+            max(up{job="kyverno-svc-metrics"} offset 10m) == 1
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: Kyverno refused a change"
+            description: >-
+              An admission policy refused a request in the app's namespace in the last 10 minutes:
+              a broken release, or someone deploying past the pipeline.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchPolicyDenied.md

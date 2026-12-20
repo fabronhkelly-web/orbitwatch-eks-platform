@@ -76,3 +76,38 @@ tests:
         exp_samples:
           - { labels: '{alertname="OrbitWatchCatalogStale"}', value: 1 }
           - { labels: '{alertname="OrbitWatchTleRefreshFailed"}', value: 1 }
+
+  - name: the first refusal ever fires within a minute, clears after 10, and a later one fires again
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x80" }
+      - { series: 'up{job="kyverno-svc-metrics",namespace="kyverno"}', values: "1x80" }
+      - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="true"}', values: "5+1x80" }
+      # No series at all until minute 20, then 1; a second refusal at minute 50
+      - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="false"}', values: "_x19 1x29 2x30" }
+      - { series: 'kyverno_admission_requests_total{resource_namespace="other",request_allowed="false"}', values: "0+1x80" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied",alertstate="firing"})', eval_time: 19m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied",alertstate="firing"})', eval_time: 21m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied"})', eval_time: 35m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied",alertstate="firing"})', eval_time: 51m, exp_samples: [{ labels: "{}", value: 1 }] }
+
+  - name: a restarted Prometheus doesn't take old refusals for new ones
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x40" }
+      - { series: 'up{job="kyverno-svc-metrics",namespace="kyverno"}', values: "1x40" }
+      - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="false"}', values: "3x40" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied"})', eval_time: 5m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied"})', eval_time: 20m, exp_samples: [] }
+
+  - name: a refresh started by hand clears the alert, because the CronJob controller counts it too
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x60" }
+      - { series: 'kube_cronjob_status_last_schedule_time{namespace="orbitwatch",cronjob="orbitwatch-tle-refresh"}', values: "7200x60" }
+      - { series: 'kube_cronjob_status_last_successful_time{namespace="orbitwatch",cronjob="orbitwatch-tle-refresh"}', values: "10x30 9000x29" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchTleRefreshFailed",alertstate="firing"})', eval_time: 15m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchTleRefreshFailed"})', eval_time: 35m, exp_samples: [] }

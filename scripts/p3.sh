@@ -52,34 +52,6 @@ sampled_release() {
   python scripts/sample-traffic.py report "$samples" "$WEIGHTS" "$2" || die "no traffic report"
 }
 
-# Try to create a pod that meets Pod Security "restricted", so only Kyverno can object.
-# $1 = name  $2 = image  $3 = resources (YAML flow)  $4 = extra kubectl argument
-try_pod() {
-  printf '\n\033[1;36m$ kubectl create -f - %s  # pod "%s", image %s, resources %s\033[0m\n' "${4:-}" "$1" "$2" "$3"
-  kubectl create ${4:+"$4"} -f - <<Y 2>&1
-apiVersion: v1
-kind: Pod
-metadata: { name: $1, namespace: orbitwatch }
-spec:
-  restartPolicy: Never
-  automountServiceAccountToken: false
-  securityContext: { runAsNonRoot: true, runAsUser: 10001, seccompProfile: { type: RuntimeDefault } }
-  containers:
-    - name: c
-      image: "$2"
-      command: ["sleep", "60"]
-      resources: $3
-      securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: ["ALL"] } }
-Y
-}
-expect_denied() {  # $1 = the policy that must be named; rest as try_pod
-  local out; out=$(try_pod "${@:2}"); printf '%s\n' "$out"
-  if ! grep -q 'denied the request' <<< "$out" || ! grep -q "$1" <<< "$out"; then
-    kubectl -n orbitwatch delete pod "$2" --ignore-not-found --wait=false > /dev/null
-    die "$2 was not refused by $1"
-  fi
-}
-
 run() {
 case "$STEP" in
 rebuild)

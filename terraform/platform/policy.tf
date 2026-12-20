@@ -62,6 +62,11 @@ resource "helm_release" "kyverno" {
       }
     }
 
+    # The chart drops the namespace from this metric. OrbitWatchPolicyDenied needs it
+    metricsConfig = {
+      metricsExposure = { kyverno_admission_requests_total = { disabledLabelDimensions = [] } }
+    }
+
     # A cluster-wide webhook that guards generated resources; there are no generate policies
     features = { protectGenerationLabels = { enabled = false } }
 

@@ -13,6 +13,10 @@ One page per alert. The alert e-mail links straight to its page.
 | [OrbitWatchDown](OrbitWatchDown.md) | page | No API pod reachable for 2 minutes |
 | [OrbitWatchCatalogStale](OrbitWatchCatalogStale.md) | ticket | Orbit data older than 6 hours, or sample data served |
 | [OrbitWatchTleRefreshFailed](OrbitWatchTleRefreshFailed.md) | ticket | The last refresh job failed |
+| [OrbitWatchPolicyDenied](OrbitWatchPolicyDenied.md) | ticket | Kyverno refused something in the app's namespace |
 
 A **page** (severity critical) needs someone now and repeats every hour. A **ticket** (severity warning) waits for
 working hours and is held back while the same SLO is paging. Everything is e-mailed through SNS, and again when resolved.
+
+Without an alert of their own: [OrbitWatchSecurityEvent](OrbitWatchSecurityEvent.md), what to do when someone may have
+got in, and the [audit queries](security-audit-queries.md) it uses.
