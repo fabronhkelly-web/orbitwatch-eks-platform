@@ -166,6 +166,7 @@ load balancer.
 | Admission control | Refused: an unsigned copy of our own image, `busybox`, a `:latest` tag and a pod without limits. The signed image is admitted |
 | Network policy | A pod in another namespace times out on both the Service and the pod IP. The load generator and Prometheus get through |
 | CI | 18 pytest tests and 33 Kyverno policy tests pass. Checkov: 344 checks passed, 0 failed, 13 justified skips |
+| Teardown | Took two runs, because uninstalling Kyverno blocked the first (see [Issues](#issues-hit-and-fixes)); the second destroyed the last 50 resources. A check afterwards found no load balancers, target groups, NAT gateways, Elastic IPs, volumes, network interfaces, secrets or log groups left, and only the NS and SOA records in the hosted zone |
 
 The app was using its bundled 3-satellite sample in several of these runs, because CelesTrak was limiting downloads.
 The sample shows in some of the screenshots; the cause and the planned fix are in [Issues](#issues-hit-and-fixes).
@@ -179,6 +180,7 @@ The sample shows in some of the screenshots; the cause and the planned fix are i
 | [23-secret-rotation](docs/screenshots/23-secret-rotation.png) | Key rotated in AWS and picked up by the same pods |
 | [24-kyverno-denies-unsigned](docs/screenshots/24-kyverno-denies-unsigned.png) | Four pods refused and the signed one admitted (output condensed) |
 | [25-networkpolicy-blocked](docs/screenshots/25-networkpolicy-blocked.png) | Another namespace blocked, allowed callers getting through |
+| [26-teardown](docs/screenshots/26-teardown.png) | The final destroy run and empty leftovers lists |
 
 ## Run it
 
@@ -200,7 +202,7 @@ new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Ar
 `scripts/p3.sh` lists the other steps (HTTPS check, good and bad release, secret rotation, policy and network tests, UIs).
 
 Teardown: `bash scripts/p3.sh down`. It removes the app first, so the controllers delete the load balancer and DNS
-records, then Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
+records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
 
 ## Issues hit and fixes
 
@@ -218,7 +220,8 @@ records, then Karpenter's nodes, then runs `terraform destroy` and checks for or
 | GitHub rejected `app-ci.yml` and no jobs ran | A `: ` inside a one-line `run:` is invalid YAML. actionlint caught it, but the push was not gated on the result | Used a block `run: \|`, and lint must now pass before pushing |
 | Reading Prometheus through the Kubernetes API proxy hung | The node security group only lets the control plane reach kubelet and webhook ports, not 9090 or 8080 | Kept the firewall closed; the runner script queries from inside the cluster with `kubectl exec` |
 | The UI check reported failure although the UI returned HTTP 200 | Windows `curl` cannot open `/dev/null` when MSYS path conversion is off | Redirected the output in the shell instead of using `curl -o` |
-| The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts, and all pods leave through one NAT gateway IP, so each release or scale-out looked like one client asking again and again. The app did what it was built to do: it fell back to the bundled sample and stayed ready | **Open, planned for phase 4:** one CronJob downloads the orbit data every 2 hours and caches it, and pods read the cache instead of CelesTrak. Done so far: `/admin/refresh` contacts CelesTrak at most once a minute per pod, including after a failed download |
+| The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts and again every hour, and all pods leave through one NAT gateway IP. One pod got the live data, then all 17 later downloads by the running pods were refused with `403 Forbidden`, for at least two hours. The app did what it was built to do: new pods fell back to the bundled sample, the pod with live data kept it, and all of them stayed ready | **Open, planned for phase 4:** one CronJob downloads the orbit data every 2 hours and caches it, and pods read only the cache, never CelesTrak. Done so far: `/admin/refresh` contacts CelesTrak at most once a minute per pod, including after a failed download |
+| Teardown stopped: uninstalling Kyverno timed out on its pre-delete hook | The chart's pre-delete jobs run an image from `ghcr.io`. Terraform had already removed the NAT gateway route, because nothing told it Kyverno still needed the internet, so most likely the image could not be pulled | That time: `helm uninstall --no-hooks`, deleted the leftover webhooks, `terraform state rm helm_release.kyverno`, then finished the destroy. Since then `teardown.sh` uninstalls Kyverno and its webhooks before `terraform destroy`, and the hooks are switched off in the Helm values |
 | The first canary through the load balancer lost 18 of 7,713 requests (HTTP 503), and a rollback left 1 ready pod | At promotion and rollback, Argo Rollouts switched which pods the stable and canary Services select. The load balancer then had to register healthy pods again | Switched to Rollouts' ping-pong mode: two fixed Services take turns being stable, so running pods stay registered. Repeat run: 0 of 9,174 failed, never fewer than 4 ready pods |
 | The signature policy would not have been enforced | Kyverno 1.20 no longer enforces the older `ClusterPolicy` kind | Wrote the policies as `ImageValidatingPolicy` and `ValidatingPolicy`, with 33 tests that run in CI |
 | A signature check alone would still admit any public image | It only looks at images from our own ECR repository | Added `restrict-image-sources`: only that repository, plus the load generator's image pinned by digest |

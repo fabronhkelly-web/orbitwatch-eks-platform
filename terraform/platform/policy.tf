@@ -86,7 +86,9 @@ resource "helm_release" "kyverno" {
     backgroundController = { enabled = false }
     cleanupController    = { enabled = false }
 
-    webhooksCleanup = { nodeSelector = local.system_nodes }
+    # No pre-delete jobs. They pull an image from ghcr.io, and terraform destroy may already have
+    # removed the NAT gateway by then, so the uninstall times out. teardown.sh removes the webhooks.
+    webhooksCleanup = { enabled = false }
   })]
 
   depends_on = [module.eks, module.kyverno_pod_identity]

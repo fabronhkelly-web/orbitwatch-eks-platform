@@ -33,6 +33,14 @@ if kubectl get crd rollouts.argoproj.io >/dev/null 2>&1; then
   kubectl -n orbitwatch delete rollouts.argoproj.io --all --ignore-not-found --wait=true --timeout=300s
 fi
 kubectl delete namespace orbitwatch --ignore-not-found --wait=true
+# Kyverno goes while the network is still up, without its pre-delete jobs (they need to pull an
+# image). Terraform then finds the release gone and drops it from the state. Its webhooks are not
+# part of the release; wait for the pods first, or the controller would write them again.
+helm uninstall kyverno -n kyverno --no-hooks --ignore-not-found
+kubectl -n kyverno wait --for=delete pod --all --timeout=120s || true
+webhooks=$(kubectl get validatingwebhookconfigurations,mutatingwebhookconfigurations -o name | tr -d '\r' | grep '/kyverno-' || true)
+# shellcheck disable=SC2086 # one word per webhook
+[ -z "$webhooks" ] || kubectl delete $webhooks --ignore-not-found
 
 echo "2/4 Removing NodePools so Karpenter drains and terminates its nodes"
 kubectl delete nodepools --all --ignore-not-found

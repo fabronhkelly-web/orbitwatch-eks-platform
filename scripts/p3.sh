@@ -269,15 +269,16 @@ ui|ui-stop)
 
 down)
   hdr "teardown"; login
-  HOST=$(app_host 2>/dev/null); ZONE=$(tf platform output -raw hosted_zone_id 2>/dev/null)
+  # Not from the Terraform outputs: after a destroy that stopped halfway they are gone
+  DOMAIN=$(sed -nE 's/^domain_name *= *"([^"]+)".*/\1/p' terraform/platform/terraform.tfvars)
+  [ -n "$DOMAIN" ] || die "domain_name is not set in terraform/platform/terraform.tfvars"
+  ZONE=$(aws route53 list-hosted-zones-by-name --dns-name "$DOMAIN" --query "HostedZones[?Name=='$DOMAIN.'].Id | [0]" --output text | tr -d '\r')
   ./scripts/teardown.sh || die "teardown did not finish: fix the cause and run it again"
   hdr "leftovers (every list should be empty)"
   c "aws elbv2 describe-load-balancers --query 'LoadBalancers[].LoadBalancerName' --output text"
   c "aws elbv2 describe-target-groups --query 'TargetGroups[].TargetGroupName' --output text"
   c "aws secretsmanager list-secrets --query \"SecretList[?starts_with(Name,'orbitwatch/')].Name\" --output text"
-  if [ -n "$HOST" ] && [ -n "$ZONE" ]; then
-    c "aws route53 list-resource-record-sets --hosted-zone-id $ZONE --query \"ResourceRecordSets[?contains(Name,'$HOST')].[Name,Type]\" --output text"
-  fi
+  c "aws route53 list-resource-record-sets --hosted-zone-id $ZONE --query \"ResourceRecordSets[?contains(Name,'app.$DOMAIN')].[Name,Type]\" --output text"
   ok "Done. The hosted zone and the domain stay"
   ;;
 
