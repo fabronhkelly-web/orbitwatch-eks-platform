@@ -359,15 +359,22 @@ gd4)
   STALE=$(alert_state OrbitWatchCatalogStale); echo "OrbitWatchCatalogStale is $STALE"
   c "curl -s https://$HOST/readyz; echo"
   revert_fault; mark "revert pushed"
-  wait_synced || die "Argo CD did not sync the revert"
-  kubectl -n orbitwatch get networkpolicy gameday-block-celestrak > /dev/null 2>&1 && die "the block is still there"
+  # Not wait_synced: Argo CD calls the CronJob unhealthy after a failed run, so the sync can't
+  # finish before the run by hand below (found in the first run of this scenario)
+  for _ in $(seq 1 84); do
+    [ -z "$(kubectl -n orbitwatch get networkpolicy gameday-block-celestrak --ignore-not-found -o name)" ] \
+      && [ "$(kubectl -n orbitwatch get cronjob orbitwatch-tle-refresh -o jsonpath='{.spec.schedule}')" = "17 */2 * * *" ] && break
+    sleep 5
+  done
+  [ -z "$(kubectl -n orbitwatch get networkpolicy gameday-block-celestrak --ignore-not-found -o name)" ] || die "the block is still there"
   MITIGATED=$(date +%s); mark "CelesTrak reachable again, schedule back to normal"
-  # Contacts CelesTrak only if the sync's own refresh has not just done it
+  # Contacts CelesTrak only if the cache is older than 1 h 50 min
   MANUAL="tle-manual-$(date +%s)"
   c "kubectl -n orbitwatch create job --from=cronjob/orbitwatch-tle-refresh $MANUAL" || die "could not start the job"
   kubectl -n orbitwatch wait --for=condition=Complete "job/$MANUAL" --timeout=330s > /dev/null || die "the manual run did not succeed: do not repeat it, see the runbook"
   c "kubectl -n orbitwatch logs job/$MANUAL"
   wait_alert $ALERT inactive 300 && { RECOVERED=$(date +%s); mark "$ALERT resolved"; }
+  wait_synced && mark "Argo CD finished the sync of the revert"
   finish "$DETECTED" "$MITIGATED" "${RECOVERED:-}"
   c "kubectl -n orbitwatch delete $JOB" # or KubeJobFailed keeps reporting it for 6 hours
   [ "$STALE" = inactive ] || die "OrbitWatchCatalogStale was $STALE"
