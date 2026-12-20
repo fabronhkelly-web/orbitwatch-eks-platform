@@ -42,10 +42,11 @@ class FakeCache:
 @pytest.fixture
 def upstream(monkeypatch):
     """Answers instead of CelesTrak and records the requests."""
-    state = {"reply": httpx.Response(200, text="\r\n".join(tle_lines(11))), "requests": []}
+    state = {"reply": httpx.Response(200, text="\r\n".join(tle_lines(11))), "requests": [], "timeouts": []}
 
-    def get(url, headers, **_kwargs):
+    def get(url, headers, timeout, **_kwargs):
         state["requests"].append(headers)
+        state["timeouts"].append(timeout)
         if isinstance(state["reply"], Exception):
             raise state["reply"]
         state["reply"].request = httpx.Request("GET", url)
@@ -160,6 +161,52 @@ def test_exit_codes(monkeypatch):
     assert refresh.main() == 1
     monkeypatch.setattr(refresh.sys, "argv", ["refresh", "--best-effort"])
     assert refresh.main() == 0
+
+
+def run_main(monkeypatch, caplog, cache) -> tuple[int, dict]:
+    """Run the job as the container does. Returns the exit code and its one log line."""
+    caplog.set_level("INFO")
+    monkeypatch.setattr(refresh.logs, "setup", lambda: None)
+    monkeypatch.setattr(refresh, "ConfigMap", lambda: cache)
+    monkeypatch.setattr(refresh.sys, "argv", ["refresh"])
+    code = refresh.main()
+    lines = [logs.JsonFormatter().format(r) for r in caplog.records if r.name == "orbitwatch.refresh"]
+    assert len(lines) == 1 and "\n" not in lines[0]
+    return code, json.loads(lines[0])
+
+
+def test_a_celestrak_timeout_is_one_log_line_and_one_attempt(upstream, monkeypatch, caplog):
+    before = tle.render(tle_lines(11), time.time() - 7200)
+    cache = FakeCache(before)
+    upstream["reply"] = httpx.ReadTimeout("The read operation timed out")
+    code, entry = run_main(monkeypatch, caplog, cache)
+    assert code == 1
+    assert (cache.writes, cache.text) == (0, before)  # the ConfigMap is not touched
+    assert (entry["result"], entry["stage"], entry["exception"]) == ("failed", "celestrak", "ReadTimeout")
+    assert entry["host"] == "celestrak.org" and entry["elapsed_seconds"] >= 0
+    assert len(upstream["requests"]) == 1  # never retried: CelesTrak blocks clients that do
+    assert (upstream["timeouts"][0].read, upstream["timeouts"][0].connect) == (90.0, 10.0)
+
+
+@pytest.mark.parametrize("failing", ["GET", "PATCH"])
+def test_a_kubernetes_api_timeout_is_not_blamed_on_celestrak(upstream, monkeypatch, caplog, failing):
+    def api(request):
+        if request.method == failing:
+            raise httpx.ReadTimeout("The read operation timed out")
+        return httpx.Response(200, json={"data": {}})
+
+    cache = object.__new__(refresh.ConfigMap)  # without a service account to read
+    cache.host, cache.path = "10.0.0.1", "/api/v1/namespaces/orbitwatch/configmaps/orbitwatch-tle"
+    cache.client = httpx.Client(base_url="https://10.0.0.1", transport=httpx.MockTransport(api))
+    code, entry = run_main(monkeypatch, caplog, cache)
+    assert code == 1
+    assert (entry["stage"], entry["host"], entry["exception"]) == ("kubernetes-api", "10.0.0.1", "ReadTimeout")
+
+
+def test_a_bad_download_is_logged_as_a_validation_failure(upstream, monkeypatch, caplog):
+    upstream["reply"] = httpx.Response(200, text="No GP data found")
+    code, entry = run_main(monkeypatch, caplog, FakeCache())
+    assert (code, entry["stage"], entry["exception"]) == (1, "validate", "ValueError")
 
 
 # --- logs ---------------------------------------------------------------------------

@@ -9,7 +9,10 @@ checkov.io/skip3: CKV_K8S_38=This job writes the ConfigMap through the Kubernete
 {{- define "orbitwatch.tleRefresh.job" -}}
 {{- $v := .root.Values -}}
 backoffLimit: 0
-activeDeadlineSeconds: 180
+# Must be longer than every timeout in app/orbitwatch/refresh.py together (15 + 10 + 90 + 15 =
+# 130 s) plus the time Karpenter needs for a new node (about 60 s), or a slow run is killed
+# before it can log what it was waiting for.
+activeDeadlineSeconds: 300
 ttlSecondsAfterFinished: 21600
 template:
   metadata:
@@ -29,10 +32,19 @@ template:
       - name: refresh
         image: "{{ $v.image.repository }}:{{ $v.image.tag }}"
         imagePullPolicy: Always
+        {{- if $v.gameday.blockCelesTrak }}
+        # The VPC CNI lets a new pod talk freely for its first seconds, until the policy reaches
+        # the node. Wait for it, or the download gets out before the block is in place.
+        command: ["/bin/sh", "-c", "sleep 20; exec python -m orbitwatch.refresh \"$@\"", "refresh"]
+        {{- else }}
         command: ["python", "-m", "orbitwatch.refresh"]
+        {{- end }}
         args: {{ .args | toJson }}
         env:
           - { name: TLE_CONFIGMAP, value: {{ $v.tle.configMap | quote }} }
+          {{- if $v.gameday.blockCelesTrak }}
+          - { name: MIN_AGE_SECONDS, value: "0" } # try even if the cache is fresh; nothing gets out
+          {{- end }}
         resources:
           requests: { cpu: 50m, memory: 64Mi }
           limits: { memory: 128Mi }
