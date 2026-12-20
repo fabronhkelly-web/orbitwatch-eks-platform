@@ -1,4 +1,6 @@
-# orbitwatch         every pod, stable and canary (what clients and the load generator use)
+# orbitwatch         every pod, stable and canary (what clients and the load generator use).
+#                    The only one with the "metrics" label: the ServiceMonitor would otherwise
+#                    scrape each pod once per Service and count every request twice
 # orbitwatch-ping    one version each, behind the ALB; Argo Rollouts adds the pod hash to the
 # orbitwatch-pong    selector. Status field canary.stablePingPong says which one is stable
 {{- range list "orbitwatch" "orbitwatch-ping" "orbitwatch-pong" }}
@@ -8,7 +10,7 @@ kind: Service
 metadata:
   name: {{ . }}
   namespace: {{ $.Release.Namespace }}
-  labels: { app: orbitwatch }
+  labels: { app: orbitwatch{{ if eq . "orbitwatch" }}, metrics: "true"{{ end }} }
 spec:
   selector: { app: orbitwatch }
   ports:

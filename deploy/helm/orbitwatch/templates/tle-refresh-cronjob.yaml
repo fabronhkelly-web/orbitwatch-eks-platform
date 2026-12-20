@@ -1,0 +1,74 @@
+# One download of the orbit data for the whole cluster, at most every 2 hours:
+#   CelesTrak -> this job -> ConfigMap -> a file in every API pod
+# The API never contacts CelesTrak. Same signed image as the API, so Kyverno admits it.
+#
+# The ConfigMap is created empty, and "data" is deliberately not in Git: the job writes it,
+# and Argo CD leaves fields alone that Git doesn't mention. Creating it here also means the
+# job needs no "create" permission, which RBAC can't limit to one name.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.tle.configMap }}
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbitwatch-tle-refresh
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false # the job's pod spec asks for it explicitly
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: orbitwatch-tle-refresh
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ .Values.tle.configMap | quote }}]
+    verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: orbitwatch-tle-refresh
+  namespace: {{ .Release.Namespace }}
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: Role, name: orbitwatch-tle-refresh }
+subjects:
+  - { kind: ServiceAccount, name: orbitwatch-tle-refresh, namespace: {{ .Release.Namespace }} }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: orbitwatch-tle-refresh
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-tle-refresh }
+  annotations:
+    {{- include "orbitwatch.tleRefresh.skips" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.tle.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      {{- include "orbitwatch.tleRefresh.job" (dict "root" . "args" list) | nindent 6 }}
+---
+# The first download, right after the app is deployed. Argo CD runs this after every sync; the
+# job itself stops before contacting CelesTrak if the cache is less than 1 h 50 min old.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: orbitwatch-tle-refresh-sync
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-tle-refresh }
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation
+    {{- include "orbitwatch.tleRefresh.skips" . | nindent 4 }}
+spec:
+  {{- include "orbitwatch.tleRefresh.job" (dict "root" . "args" (list "--best-effort")) | nindent 2 }}

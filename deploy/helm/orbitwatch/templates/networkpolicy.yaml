@@ -1,5 +1,6 @@
 # Ingress is closed for the whole namespace; the second policy opens only the API port, to
-# three callers. Egress stays open for now (the app downloads its catalog from CelesTrak).
+# three callers. Egress stays open: the refresh job needs CelesTrak and the Kubernetes API.
+# The policy also closes the job's pods. Alloy reads log files on the node, not the network.
 # Kubelet health checks come from the pod's own node, which is always allowed.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

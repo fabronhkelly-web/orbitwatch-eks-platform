@@ -8,6 +8,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels: { app: orbitwatch }
   annotations:
+    alb.ingress.kubernetes.io/group.name: {{ .Values.ingress.group }} # one ALB, shared with Grafana
     alb.ingress.kubernetes.io/scheme: internet-facing
     alb.ingress.kubernetes.io/target-type: ip
     alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'

@@ -44,10 +44,6 @@ spec:
   template:
     metadata:
       labels: { app: orbitwatch }
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
-        prometheus.io/path: /metrics
     spec:
       nodeSelector:
         workload: apps                     # Karpenter-managed nodes
@@ -72,6 +68,7 @@ spec:
             - { name: http, containerPort: 8080 }
           env:
             - { name: APP_VERSION, value: {{ .Values.image.tag | quote }} }
+            - { name: TLE_FILE, value: /etc/orbitwatch/tle/stations.tle }
             {{- range $name, $value := .Values.env }}
             - { name: {{ $name }}, value: {{ $value | quote }} }
             {{- end }}
@@ -84,7 +81,7 @@ spec:
           startupProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 5
-            failureThreshold: 24           # up to 2 min to download the catalog
+            failureThreshold: 24           # up to 2 min to start on a busy node
           readinessProbe:
             httpGet: { path: /readyz, port: http }
             periodSeconds: 10
@@ -98,8 +95,11 @@ spec:
             - { name: tmp, mountPath: /tmp }
             # A directory, not a subPath: subPath mounts never see a rotated value
             - { name: admin-key, mountPath: /var/run/secrets/orbitwatch, readOnly: true }
+            - { name: tle, mountPath: /etc/orbitwatch/tle, readOnly: true }
       volumes:
         - name: admin-key
           secret: { secretName: orbitwatch-admin-key, defaultMode: 0400 }
+        - name: tle                        # written by the refresh job (tle-refresh-cronjob.yaml)
+          configMap: { name: {{ .Values.tle.configMap }}, optional: true }
         - name: tmp
           emptyDir: { sizeLimit: 64Mi }

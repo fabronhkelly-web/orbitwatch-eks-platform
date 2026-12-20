@@ -35,13 +35,14 @@ spec:
             - |
               while true; do
                 for path in /satellites /satellites/25544/position; do
-                  curl -s -o /dev/null --max-time 5 "http://orbitwatch${path}"
+                  # In the background: waiting for a slow reply would slow the traffic down too
+                  curl -s -o /dev/null --max-time 3 "http://orbitwatch${path}" &
                   sleep {{ .Values.loadgen.intervalSeconds }}
                 done
               done
           resources:
             requests: { cpu: 50m, memory: 32Mi }
-            limits: { memory: 64Mi }
+            limits: { memory: 192Mi } # room for ~15 curls at once when the app is slow
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
