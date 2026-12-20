@@ -117,6 +117,7 @@ Evidence: [`docs/screenshots/`](docs/screenshots/), 00-bootstrap to 09-teardown.
 | Impact of the bad release | It never got past one canary pod. The stable version answered 100% of its requests, with never fewer than 4 ready pods |
 | Image signing | `cosign verify` passes for the running image; the same image re-pushed unsigned is refused (`no signatures found`) |
 | CI | 11 pytest tests, Trivy and Checkov pass (Checkov: 302 checks passed, 0 failed, 11 justified skips) |
+| Teardown | 94 resources destroyed. A check afterwards found no NAT gateways, Elastic IPs, volumes, load balancers, network interfaces or log groups left |
 
 The canary shares traffic by pod count, so "20%" is one pod out of five. Exact percentages need a load balancer,
 which comes in phase 3.
@@ -131,6 +132,7 @@ which comes in phase 3.
 | [15-cosign-verify](docs/screenshots/15-cosign-verify.png) | Signed image accepted, unsigned image refused |
 | [16-ci-sign-and-bump](docs/screenshots/16-ci-sign-and-bump.png) | The CI run that built, signed and released 2.0.1 |
 | [17-argocd-app-tree](docs/screenshots/17-argocd-app-tree.png) | Everything Argo CD manages, Synced and Healthy |
+| [18-teardown](docs/screenshots/18-teardown.png) | 94 resources destroyed, no orphaned instances |
 
 ## Run it
 
