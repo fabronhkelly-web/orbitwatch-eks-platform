@@ -31,6 +31,13 @@ kubectl -n orbitwatch delete pod <pod>
 **Cut off the identity**, if it isn't explained. In IAM Identity Center, disable the user and revoke the active
 sessions. Until then the person can simply come back.
 
+**Need a shell yourself?** The policy `restrict-pod-exec` refuses it in app pods. The break-glass group may, and the
+audit log records the person and the group:
+
+```bash
+kubectl -n orbitwatch exec -it <pod> -c api --as=<your name> --as-group=system:masters --as-group=orbitwatch-break-glass -- sh
+```
+
 ## 2. Investigate
 Use the [audit queries](security-audit-queries.md), over at least the last 24 hours:
 1. "Shell access": which pods, which commands, from which address?

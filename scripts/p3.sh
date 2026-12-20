@@ -94,10 +94,10 @@ gitops)
   n=0
   for _ in $(seq 1 40); do
     n=$(kubectl get $POLICIES -o jsonpath='{range .items[*]}{.status.conditionStatus.ready}{"\n"}{end}' | grep -c true)
-    [ "$n" = 4 ] && break; sleep 3
+    [ "$n" = 5 ] && break; sleep 3
   done
   c "kubectl get $POLICIES"
-  [ "$n" = 4 ] || die "only $n of 4 policies are ready"
+  [ "$n" = 5 ] || die "only $n of 5 policies are ready"
   bash scripts/p2.sh gitops || die "gitops failed"
   hdr "what the app got from AWS"
   c "kubectl -n orbitwatch get ingress,externalsecret,networkpolicy"

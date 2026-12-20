@@ -1,0 +1,29 @@
+# No shell in an app pod: whoever has one can read the admin key file (game day 5).
+# In an emergency, act as the break-glass group. The audit log then shows the person and the
+# group: kubectl --as=<your name> --as-group=system:masters --as-group=orbitwatch-break-glass exec ...
+# This stops habits and scripts, not a cluster admin who knows about the group. For that, people
+# would need a role without exec; the alert and the audit log are what catches the rest.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-pod-exec
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  autogen:
+    podControllers:
+      controllers: []
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: orbitwatch }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CONNECT"]
+        resources: ["pods/exec", "pods/attach"]
+  validations:
+    # The load generator has no secrets, and the scripts query Prometheus from it
+    - expression: >-
+        request.name.startsWith('loadgen-') ||
+        (has(request.userInfo.groups) && 'orbitwatch-break-glass' in request.userInfo.groups)
+      message: no shell in app pods. Use the logs, or the break-glass group in an emergency (docs/runbooks/OrbitWatchSecurityEvent.md)

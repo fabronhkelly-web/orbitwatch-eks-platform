@@ -12,6 +12,7 @@
 #   gd3             loss of one Availability Zone (cordon and drain; GD3_ZONE=us-east-1a picks it)
 #   gd4             CelesTrak unreachable for the refresh job
 #   gd5             refused deployments and a shell in an app pod
+#   exec-test       a shell in an app pod is refused, except for the break-glass group
 #   ui / ui-stop    Argo CD and Rollouts port-forwards, Grafana's address
 #   down            teardown (type yes at the prompt), then look for leftovers
 # The rules, hypotheses and results are in docs/gameday/README.md.
@@ -425,6 +426,18 @@ gd5)
   ok "GD5 done"
   ;;
 
+exec-test)
+  hdr "who gets a shell in an app pod"; login
+  POD=$(kubectl -n orbitwatch get pod -l app=orbitwatch -o jsonpath='{.items[0].metadata.name}')
+  KEY="sh -c 'wc -c < /var/run/secrets/orbitwatch/admin-key'"
+  c "kubectl -n orbitwatch exec $POD -c api -- $KEY" && die "the shell was allowed"
+  grep -q 'restrict-pod-exec' <<< "$(kubectl -n orbitwatch exec "$POD" -c api -- true 2>&1)" || die "refused, but not by the policy"
+  # A harmless command: it proves the emergency way works
+  c "kubectl -n orbitwatch exec $POD -c api --as=break-glass-test --as-group=system:masters --as-group=orbitwatch-break-glass -- echo break-glass works" || die "the break-glass group is locked out"
+  c "kubectl -n orbitwatch exec deploy/loadgen -- echo the load generator still works" || die "the load generator's pod is closed, so the scripts can't measure"
+  ok "A cluster admin is refused; the break-glass group is not"
+  ;;
+
 down)
   hdr "no experiment may be running"; login
   for EXPERIMENT in $(aws fis list-experiments --query "experiments[?state.status=='pending' || state.status=='initiating' || state.status=='running'].id" --output text | tr -d '\r'); do
@@ -440,7 +453,7 @@ down)
   ok "Done"
   ;;
 
-*) sed -n '2,18p' "$0"; exit 1 ;;
+*) sed -n '2,19p' "$0"; exit 1 ;;
 esac
 }
 
