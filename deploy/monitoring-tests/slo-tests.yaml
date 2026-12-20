@@ -84,7 +84,7 @@ tests:
       - { series: 'up{job="kyverno-svc-metrics",namespace="kyverno"}', values: "1x80" }
       - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="true"}', values: "5+1x80" }
       # No series at all until minute 20, then 1; a second refusal at minute 50
-      - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="false"}', values: "_x19 1x29 2x30" }
+      - { series: 'kyverno_admission_requests_total{resource_namespace="orbitwatch",request_allowed="false"}', values: "_x20 1x29 2x30" }
       - { series: 'kyverno_admission_requests_total{resource_namespace="other",request_allowed="false"}', values: "0+1x80" }
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="OrbitWatchPolicyDenied",alertstate="firing"})', eval_time: 19m, exp_samples: [] }
