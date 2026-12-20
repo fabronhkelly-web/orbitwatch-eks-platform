@@ -1,0 +1,32 @@
+# Signature checks only look at our own registry path. This closes the gap: nothing else runs
+# in the namespace, except the load generator's public image, pinned to one digest.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: restrict-image-sources
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  autogen:
+    podControllers:
+      controllers: []
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: orbitwatch }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods", "pods/ephemeralcontainers"]
+  variables:
+    - name: allContainers
+      expression: >-
+        object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
+    # Keep in step with loadgen.image in deploy/helm/orbitwatch/values.yaml (render-chart.sh checks it)
+    - name: loadgenImage
+      expression: "'docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c'"
+  validations:
+    - expression: >-
+        variables.allContainers.all(c, c.image == variables.loadgenImage ||
+        c.image.matches('^[0-9]{12}[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/orbitwatch[:@]'))
+      message: only images from the orbitwatch ECR repository (or the pinned load generator) may run here

@@ -1,0 +1,42 @@
+# The load balancer controller turns this into an ALB; ExternalDNS points the host at it.
+# Argo Rollouts adds the annotation "actions.orbitwatch" with the stable/canary weights while
+# it runs, so that annotation is deliberately not in Git.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: orbitwatch
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch }
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+    alb.ingress.kubernetes.io/listen-ports: '[{"HTTP":80},{"HTTPS":443}]'
+    alb.ingress.kubernetes.io/ssl-redirect: "443"
+    alb.ingress.kubernetes.io/ssl-policy: {{ .Values.ingress.sslPolicy }}
+    {{- with .Values.ingress.certificateArn }}
+    alb.ingress.kubernetes.io/certificate-arn: {{ . }}
+    {{- end }}
+    alb.ingress.kubernetes.io/healthcheck-path: /readyz
+    alb.ingress.kubernetes.io/healthcheck-interval-seconds: "10"
+    alb.ingress.kubernetes.io/healthy-threshold-count: "2"
+    # Shorter than the pods' preStop sleep, so a pod outlives the traffic sent to it
+    alb.ingress.kubernetes.io/target-group-attributes: deregistration_delay.timeout_seconds=15
+    alb.ingress.kubernetes.io/load-balancer-attributes: routing.http.drop_invalid_header_fields.enabled=true
+    alb.ingress.kubernetes.io/tags: Project=orbitwatch-eks-platform
+    # Metrics are for Prometheus inside the cluster, not for the internet
+    alb.ingress.kubernetes.io/actions.no-public-metrics: >-
+      {"type":"fixed-response","fixedResponseConfig":{"contentType":"text/plain","statusCode":"404","messageBody":"not found"}}
+spec:
+  ingressClassName: alb
+  rules:
+    - host: {{ .Values.ingress.host | quote }}
+      http:
+        paths:
+          - path: /metrics
+            pathType: Exact
+            backend:
+              service: { name: no-public-metrics, port: { name: use-annotation } }
+          - path: /
+            pathType: Prefix
+            backend:
+              service: { name: orbitwatch, port: { name: use-annotation } }

@@ -1,0 +1,27 @@
+# The Kyverno policies, applied before the app so its first pods are already checked.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orbitwatch-policies
+  namespace: argocd
+  annotations:
+    # Compare as the API server would store them, so Kyverno's defaults aren't reported as drift
+    argocd.argoproj.io/compare-options: ServerSideDiff=true
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/fabronhkelly-web/orbitwatch-eks-platform
+    path: deploy/policies
+    targetRevision: main
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kyverno
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 2m }

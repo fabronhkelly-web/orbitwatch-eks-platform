@@ -1,0 +1,7 @@
+# The CLI has no cluster to ask for namespace labels
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Values
+metadata: { name: values }
+namespaceSelector:
+  - name: orbitwatch
+    labels: { kubernetes.io/metadata.name: orbitwatch }

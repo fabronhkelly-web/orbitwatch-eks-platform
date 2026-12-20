@@ -1,0 +1,42 @@
+# Offline tests for the three rules that need no registry. The signature policy needs a real
+# signed image, so scripts/p3.sh policy-test checks it in the cluster.
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata: { name: orbitwatch-policies }
+policies:
+  - ../policies/restrict-image-sources.yaml
+  - ../policies/disallow-latest-tag.yaml
+  - ../policies/require-requests-limits.yaml
+resources: [pods.yaml]
+variables: values.yaml
+results:
+  - policy: restrict-image-sources
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [good-app, good-app-digest, good-loadgen, bad-latest, bad-latest-digest, bad-no-resources, bad-no-memory-limit]
+    result: pass
+  - policy: restrict-image-sources
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-tag]
+    result: fail
+  - policy: disallow-latest-tag
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [good-app, good-app-digest, good-loadgen, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-resources, bad-no-memory-limit]
+    result: pass
+  - policy: disallow-latest-tag
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [bad-latest, bad-latest-digest, bad-no-tag]
+    result: fail
+  - policy: require-requests-limits
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [good-app, good-app-digest, good-loadgen, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-latest, bad-latest-digest, bad-no-tag]
+    result: pass
+  - policy: require-requests-limits
+    isValidatingPolicy: true
+    kind: Pod
+    resources: [bad-no-resources, bad-no-memory-limit]
+    result: fail

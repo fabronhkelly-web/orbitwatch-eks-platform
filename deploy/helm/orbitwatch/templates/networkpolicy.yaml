@@ -1,0 +1,38 @@
+# Ingress is closed for the whole namespace; the second policy opens only the API port, to
+# three callers. Egress stays open for now (the app downloads its catalog from CelesTrak).
+# Kubelet health checks come from the pod's own node, which is always allowed.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orbitwatch-allow
+  namespace: {{ .Release.Namespace }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels: { app: orbitwatch }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+      from:
+        # The ALB's public subnets only. Pods get VPC addresses too (VPC CNI), so allowing the
+        # whole VPC range would let in every pod in the cluster.
+        {{- range .Values.networkPolicy.albSubnetCidrs }}
+        - ipBlock: { cidr: {{ . }} }
+        {{- end }}
+        - podSelector:
+            matchLabels: { app: loadgen }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring } # Prometheus

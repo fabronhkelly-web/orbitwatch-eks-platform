@@ -1,4 +1,5 @@
-# The only object applied by hand (scripts/p2.sh gitops). Argo CD does everything else from Git.
+# Applied by hand once, with policies-app.yaml (scripts/p3.sh gitops). Argo CD does everything else from Git.
+# The placeholders are filled in by apply_app in scripts/lib.sh from the Terraform outputs.
 apiVersion: argoproj.io/v1alpha1
 kind: Application
 metadata:
@@ -15,7 +16,11 @@ spec:
     helm:
       parameters:
         - name: image.repository
-          value: IMAGE_REPOSITORY_PLACEHOLDER # filled in by p2.sh: the ECR URL contains the account ID
+          value: IMAGE_REPOSITORY_PLACEHOLDER # the ECR URL contains the account ID
+        - name: ingress.host
+          value: APP_HOST_PLACEHOLDER
+        - name: ingress.certificateArn
+          value: CERTIFICATE_ARN_PLACEHOLDER # contains the account ID
   destination:
     server: https://kubernetes.default.svc
     namespace: orbitwatch

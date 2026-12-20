@@ -5,9 +5,8 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels: { app: orbitwatch }
   annotations:
-    checkov.io/skip1: CKV_K8S_43=Immutable SHA tags in an IMMUTABLE ECR repo; CI signs the digest and Kyverno enforces it in phase 3
+    checkov.io/skip1: CKV_K8S_43=Immutable SHA tags in an IMMUTABLE ECR repo; CI signs the digest, and Kyverno verifies it and pins the pod to it
     checkov.io/skip2: CKV_K8S_11=No CPU limit on purpose (avoids CFS throttling); CPU request is set and memory is limited
-    checkov.io/skip3: CKV2_K8S_6=NetworkPolicies are added in phase 3 with the VPC CNI network policy agent
 spec:
   replicas: {{ .Values.replicas }}
   revisionHistoryLimit: 5
@@ -15,10 +14,15 @@ spec:
     matchLabels: { app: orbitwatch }
   strategy:
     canary:
-      # Traffic is split by replica count: the orbitwatch Service covers every pod.
-      # The stable and canary Services each select one version (for tests and phase 3's ALB).
+      # The ALB splits requests between these two Services by weight, so 20% means 20% of
+      # requests whatever the pod count. Rollouts writes the weights into the Ingress.
       stableService: orbitwatch-stable
       canaryService: orbitwatch-canary
+      trafficRouting:
+        alb:
+          ingress: orbitwatch
+          rootService: orbitwatch
+          servicePort: 80
       maxSurge: 1
       maxUnavailable: 0 # capacity never drops below spec.replicas during a release
       steps:
@@ -47,7 +51,9 @@ spec:
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
+        fsGroup: 10001                     # lets the app read the secret file
         seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 45    # preStop sleep + time to finish requests
       topologySpreadConstraints:
         - maxSkew: 1
           topologyKey: topology.kubernetes.io/zone
@@ -81,8 +87,15 @@ spec:
           livenessProbe:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 20
+          lifecycle:
+            preStop:
+              sleep: { seconds: 20 }       # keep serving until the ALB has deregistered the pod
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            # A directory, not a subPath: subPath mounts never see a rotated value
+            - { name: admin-key, mountPath: /var/run/secrets/orbitwatch, readOnly: true }
       volumes:
+        - name: admin-key
+          secret: { secretName: orbitwatch-admin-key, defaultMode: 0400 }
         - name: tmp
           emptyDir: { sizeLimit: 64Mi }

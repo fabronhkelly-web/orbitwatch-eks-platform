@@ -1,0 +1,78 @@
+# Pods for `kyverno test deploy/policy-tests` (CI). Never applied to a cluster.
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: good-app, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: good-app-digest, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: good-loadgen, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-busybox, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "docker.io/library/busybox:1.37", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-lookalike-repo, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch-evil:1", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-other-curl, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "docker.io/curlimages/curl:8.24.0", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-latest, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:latest", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-latest-digest, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:latest@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-no-tag, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-no-resources, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: {} }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-no-memory-limit, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi } } }

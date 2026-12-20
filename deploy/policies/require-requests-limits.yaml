@@ -1,0 +1,26 @@
+# CPU limits are not required on purpose: they cause throttling (see values.yaml).
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: require-requests-limits
+spec:
+  validationActions: [Deny]
+  failurePolicy: Fail
+  autogen:
+    podControllers:
+      controllers: []
+  matchConstraints:
+    namespaceSelector:
+      matchLabels: { kubernetes.io/metadata.name: orbitwatch }
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["pods"]
+  validations:
+    - expression: >-
+        (object.spec.containers + object.spec.?initContainers.orValue([])).all(c,
+        c.?resources.?requests.?cpu.hasValue() &&
+        c.?resources.?requests.?memory.hasValue() &&
+        c.?resources.?limits.?memory.hasValue())
+      message: every container needs CPU and memory requests and a memory limit

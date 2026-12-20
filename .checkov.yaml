@@ -7,6 +7,7 @@ framework:
 skip-path:
   - .terraform
   - deploy/helm # templates are not YAML; the rendered chart is scanned instead
+  - policy-tests # test input for `kyverno test`: pods that are wrong on purpose and never deployed
 quiet: true
 compact: true
 skip-check:

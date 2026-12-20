@@ -3,8 +3,10 @@ kind: Namespace
 metadata:
   name: {{ .Release.Namespace }}
   annotations:
-    argocd.argoproj.io/sync-wave: "-1"
+    argocd.argoproj.io/sync-wave: "-2"
   labels:
     # Pod Security Admission: reject pods that aren't "restricted"
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/warn: restricted
+    # New pods only count as ready once the ALB's health check passes
+    elbv2.k8s.aws/pod-readiness-gate-inject: enabled

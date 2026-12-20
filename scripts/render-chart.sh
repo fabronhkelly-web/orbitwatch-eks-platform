@@ -10,3 +10,6 @@ helm template orbitwatch deploy/helm/orbitwatch --namespace orbitwatch --output-
 sed -i -z 's#apiVersion: argoproj.io/v1alpha1\nkind: Rollout#apiVersion: apps/v1\nkind: Deployment#' \
   "$OUT/orbitwatch/templates/rollout.yaml"
 grep -q '^kind: Deployment' "$OUT/orbitwatch/templates/rollout.yaml"
+# The admission policy allows exactly one public image: the one the chart uses
+IMAGE=$(sed -nE 's/^  image: (.*curl.*)$/\1/p' deploy/helm/orbitwatch/values.yaml)
+grep -qF "'$IMAGE'" deploy/policies/restrict-image-sources.yaml || { echo "loadgen.image and restrict-image-sources.yaml differ"; exit 1; }
