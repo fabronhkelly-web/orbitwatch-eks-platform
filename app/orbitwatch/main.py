@@ -7,7 +7,7 @@ Endpoints
   GET /satellites                   catalog list
   GET /satellites/{id}/position     where a satellite is now (or at ?at=ISO-8601)
   GET /conjunctions                 pairs that come within ?threshold_km in the next ?hours
-  POST /admin/refresh               reload the catalog now (needs the X-API-Key header)
+  POST /admin/refresh               re-read the cached catalog file now (needs the X-API-Key header)
 
 Fault injection (off by default) for the canary and game-day phases:
   FAULT_ERROR_RATE=0.3   return HTTP 500 for ~30% of API requests
@@ -19,9 +19,12 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
+import math
 import os
 import random
+import re
 import time
+import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,22 +32,25 @@ from pathlib import Path
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
+from starlette.routing import Match
 
-from . import RELEASE
+from . import RELEASE, logs
 from .catalog import Catalog
 
-logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
-                    format='{"time":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}')
+logs.setup()
+LOG = logging.getLogger("orbitwatch.api")
 
 VERSION = os.environ.get("APP_VERSION", "dev")
 DEFAULT_ADMIN_KEY_FILE = "/var/run/secrets/orbitwatch/admin-key"
-ADMIN_REFRESH_MIN_SECONDS = 60  # CelesTrak blocks clients that download too often
+REQUEST_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 REQUESTS = Counter("orbitwatch_http_requests_total", "HTTP requests", ["method", "route", "status"])
 LATENCY = Histogram("orbitwatch_http_request_duration_seconds", "Request latency", ["route"],
-                    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5))
+                    # 0.3 is the latency SLO's threshold: it must be a bucket of its own
+                    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.3, 0.5, 1, 2.5, 5))
 CATALOG_SIZE = Gauge("orbitwatch_catalog_satellites", "Satellites in the catalog")
-CATALOG_AGE = Gauge("orbitwatch_catalog_last_refresh_timestamp_seconds", "Unix time of the last catalog load")
+CATALOG_AGE = Gauge("orbitwatch_catalog_age_seconds", "Time since CelesTrak last confirmed the data (NaN: sample)")
+CATALOG_SOURCE = Gauge("orbitwatch_catalog_source", "1 for the source in use", ["source"])
 CONJUNCTIONS = Counter("orbitwatch_conjunctions_found_total", "Close approaches reported")
 BUILD = Gauge("orbitwatch_build_info", "Build information", ["version"])
 
@@ -53,9 +59,9 @@ catalog = Catalog()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    catalog.refresh()  # falls back to the sample file if the download fails
-    if catalog.url:
-        catalog.start_background_refresh()
+    catalog.reload()  # falls back to the sample file if there is no cache yet
+    if catalog.path:
+        catalog.start_background_reload()
     BUILD.labels(VERSION).set(1)
     yield
 
@@ -69,26 +75,41 @@ PROBE_PATHS = {"/healthz", "/readyz", "/metrics"}
 async def observe(request: Request, call_next):
     start = time.perf_counter()
     path = request.url.path
-    if path not in PROBE_PATHS:
-        delay_ms = int(os.environ.get("FAULT_LATENCY_MS", "0"))
-        if delay_ms:
-            await asyncio.sleep(delay_ms / 1000)
-        if random.random() < float(os.environ.get("FAULT_ERROR_RATE", "0")):
-            response = JSONResponse({"detail": "injected fault"}, status_code=500)
-            _record(request, response.status_code, start)
-            return response
-    response = await call_next(request)
-    _record(request, response.status_code, start)
+    if path in PROBE_PATHS:
+        return await call_next(request)
+    given = request.headers.get("x-request-id", "")
+    request_id = given if REQUEST_ID.fullmatch(given) else uuid.uuid4().hex
+    delay_ms = int(os.environ.get("FAULT_LATENCY_MS", "0"))
+    if delay_ms:
+        await asyncio.sleep(delay_ms / 1000)
+    if random.random() < float(os.environ.get("FAULT_ERROR_RATE", "0")):
+        response = JSONResponse({"detail": "injected fault"}, status_code=500)
+    else:
+        try:
+            response = await call_next(request)
+        except Exception:  # a crash is a 500 for the user, so it must count against the SLO
+            LOG.exception("unhandled error", extra={"fields": {"request_id": request_id}})
+            response = JSONResponse({"detail": "internal error"}, status_code=500)
+    _record(request, response.status_code, start, request_id)
+    response.headers["X-Request-ID"] = request_id
     return response
 
 
-def _record(request: Request, status: int, start: float) -> None:
+def _route(request: Request) -> str:
+    """The route template, never the raw path: that would make a new time series per URL."""
     route = request.scope.get("route")
-    template = getattr(route, "path", None) or ("unmatched" if status == 404 else request.url.path)
-    if template in PROBE_PATHS:
-        return
-    REQUESTS.labels(request.method, template, str(status)).inc()
-    LATENCY.labels(template).observe(time.perf_counter() - start)
+    if route is None:  # an injected fault answers before routing
+        route = next((r for r in app.routes if r.matches(request.scope)[0] == Match.FULL), None)
+    return getattr(route, "path", None) or "unmatched"
+
+
+def _record(request: Request, status: int, start: float, request_id: str) -> None:
+    route, seconds = _route(request), time.perf_counter() - start
+    REQUESTS.labels(request.method, route, str(status)).inc()
+    LATENCY.labels(route).observe(seconds)
+    LOG.log(logging.ERROR if status >= 500 else logging.INFO, "request", extra={"fields": {
+        "request_id": request_id, "method": request.method, "route": route, "status": status,
+        "duration_ms": round(seconds * 1000, 1)}})
 
 
 @app.get("/healthz")
@@ -100,13 +121,16 @@ def healthz():
 def readyz():
     if catalog.size == 0:
         raise HTTPException(503, "catalog not loaded")
-    return {"status": "ready", "satellites": catalog.size, "source": catalog.source}
+    return {"status": "ready", "satellites": catalog.size, "source": catalog.source,
+            "catalog_age_seconds": None if catalog.age_seconds is None else int(catalog.age_seconds)}
 
 
 @app.get("/metrics")
 def metrics():
     CATALOG_SIZE.set(catalog.size)
-    CATALOG_AGE.set(catalog.last_refresh)
+    CATALOG_AGE.set(math.nan if catalog.age_seconds is None else catalog.age_seconds)
+    for source in ("celestrak-cache", "sample"):
+        CATALOG_SOURCE.labels(source).set(source == catalog.source)
     return PlainTextResponse(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 
@@ -154,6 +178,4 @@ def require_admin_key(x_api_key: str | None = Header(default=None)) -> None:
 
 @app.post("/admin/refresh", dependencies=[Depends(require_admin_key)])
 def admin_refresh():
-    recent = time.time() - catalog.last_attempt < ADMIN_REFRESH_MIN_SECONDS
-    refreshed = False if recent else catalog.refresh()
-    return {"refreshed": refreshed, "satellites": catalog.size, "source": catalog.source}
+    return {"refreshed": catalog.reload(), "satellites": catalog.size, "source": catalog.source}

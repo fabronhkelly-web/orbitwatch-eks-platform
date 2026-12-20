@@ -1,8 +1,9 @@
 """Satellite catalog: loads two-line element sets (TLEs) and computes positions.
 
-TLEs come from CelesTrak (public data, no API key). If the download fails, the
-catalog keeps the last good copy, or falls back to the bundled sample file, so
-a CelesTrak outage degrades the service instead of taking it down.
+TLEs come from a file (TLE_FILE), a ConfigMap that one CronJob keeps up to date
+(refresh.py). The API itself never contacts CelesTrak. If the file is missing or
+broken, the catalog keeps the last good copy, or falls back to the bundled sample,
+so a CelesTrak outage only makes the data older.
 """
 
 from __future__ import annotations
@@ -16,13 +17,13 @@ from datetime import datetime, timedelta, timezone
 from itertools import combinations
 from pathlib import Path
 
-import httpx
 import numpy as np
 from skyfield.api import EarthSatellite, load, wgs84
 
+from . import tle
+
 LOG = logging.getLogger("orbitwatch.catalog")
 
-DEFAULT_TLE_URL = "https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=tle"
 SAMPLE_FILE = Path(__file__).resolve().parent.parent / "data" / "sample.tle"
 
 
@@ -53,54 +54,57 @@ class Position:
 
 
 class Catalog:
-    def __init__(self, url: str | None = None, refresh_seconds: int | None = None):
-        self.url = url if url is not None else os.environ.get("TLE_URL", DEFAULT_TLE_URL)
-        self.refresh_seconds = refresh_seconds or int(os.environ.get("TLE_REFRESH_SECONDS", "3600"))
+    def __init__(self, path: str | None = None, reload_seconds: int | None = None):
+        self.path = path if path is not None else os.environ.get("TLE_FILE", "")
+        self.reload_seconds = reload_seconds or int(os.environ.get("TLE_RELOAD_SECONDS", "30"))
         self.ts = load.timescale(builtin=True)
         self._lock = threading.Lock()
         self._sats: dict[int, EarthSatellite] = {}
+        self._text = ""  # what is loaded now, to notice a change
         self.source = "none"
-        self.last_refresh = 0.0
-        self.last_attempt = 0.0  # also counts failed downloads
+        self.refreshed_at: float | None = None  # when CelesTrak last confirmed this data
 
     # --- loading -------------------------------------------------------------
     def load_sample(self) -> None:
-        self._swap(parse_tle_text(SAMPLE_FILE.read_text(), self.ts), "sample")
+        self._swap(parse_tle_text(SAMPLE_FILE.read_text(), self.ts), "sample", None)
 
-    def refresh(self) -> bool:
-        """Download fresh TLEs. Returns True on success. Never raises."""
-        if not self.url:
-            if not self._sats:
-                self.load_sample()
-            return False
-        self.last_attempt = time.time()
+    def reload(self) -> bool:
+        """Read the cache file again. Returns True if it holds valid data. Never raises."""
         try:
-            resp = httpx.get(self.url, timeout=15.0, follow_redirects=True)
-            resp.raise_for_status()
-            sats = parse_tle_text(resp.text, self.ts)
-            if not sats:
-                raise ValueError("no TLEs in response")
-            self._swap(sats, "celestrak")
+            if not self.path:
+                raise FileNotFoundError("TLE_FILE is not set")
+            text = Path(self.path).read_text()
+            if text != self._text:
+                tle.validate(text)
+                self._swap(parse_tle_text(text, self.ts), "celestrak-cache", tle.refreshed_at(text))
+                self._text = text
             return True
         except Exception as err:  # noqa: BLE001 - degrade, don't crash
-            LOG.warning("TLE refresh failed (%s); keeping %s data", err, self.source)
             if not self._sats:
                 self.load_sample()
+                LOG.warning("no usable TLE cache (%s); serving the bundled sample", err)
+            elif not isinstance(err, FileNotFoundError):
+                LOG.warning("TLE cache not usable (%s); keeping %s data", err, self.source)
             return False
 
-    def start_background_refresh(self) -> None:
+    def start_background_reload(self) -> None:
         def loop():
             while True:
-                time.sleep(self.refresh_seconds)
-                self.refresh()
+                time.sleep(self.reload_seconds)
+                self.reload()
 
-        threading.Thread(target=loop, daemon=True, name="tle-refresh").start()
+        threading.Thread(target=loop, daemon=True, name="tle-reload").start()
 
-    def _swap(self, sats: dict[int, EarthSatellite], source: str) -> None:
+    @property
+    def age_seconds(self) -> float | None:
+        """Seconds since CelesTrak last confirmed the data. None for the sample."""
+        return None if self.refreshed_at is None else max(0.0, time.time() - self.refreshed_at)
+
+    def _swap(self, sats: dict[int, EarthSatellite], source: str, refreshed_at: float | None) -> None:
         with self._lock:
             self._sats = sats
             self.source = source
-            self.last_refresh = time.time()
+            self.refreshed_at = refreshed_at
         LOG.info("catalog loaded: %d satellites from %s", len(sats), source)
 
     # --- queries -------------------------------------------------------------

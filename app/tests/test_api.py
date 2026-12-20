@@ -1,9 +1,8 @@
 """Unit tests. They use the bundled synthetic TLEs and never touch the network."""
 
 import os
-import time
 
-os.environ["TLE_URL"] = ""  # no download: load data/sample.tle
+os.environ["TLE_FILE"] = ""  # no cache file: load data/sample.tle
 
 from datetime import datetime, timezone  # noqa: E402
 
@@ -77,6 +76,10 @@ def test_fault_injection(client, monkeypatch):
     monkeypatch.setenv("FAULT_ERROR_RATE", "1")
     assert client.get("/satellites").status_code == 500
     assert client.get("/healthz").status_code == 200  # probes are never faulted
+    client.get("/satellites/90001/position")
+    text = client.get("/metrics").text
+    assert 'route="/satellites/{norad_id}/position",status="500"' in text
+    assert "/satellites/90001" not in text  # no series per URL
 
 
 def test_parser_skips_garbage():
@@ -107,34 +110,10 @@ def refresh_status(client, key=None):
 
 def test_admin_refresh_with_the_right_key(client, key_file, monkeypatch):
     calls = []
-    monkeypatch.setattr(catalog, "refresh", lambda: calls.append(1) or True)
-    monkeypatch.setattr(catalog, "last_attempt", 0.0)
+    monkeypatch.setattr(catalog, "reload", lambda: calls.append(1) or True)
     reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
     assert reply.status_code == 200
     assert reply.json()["refreshed"] is True
-    assert calls == [1]
-
-
-def test_admin_refresh_downloads_at_most_once_a_minute(client, key_file, monkeypatch):
-    monkeypatch.setattr(catalog, "refresh", lambda: pytest.fail("downloaded again"))
-    monkeypatch.setattr(catalog, "last_attempt", time.time())
-    reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
-    assert reply.status_code == 200
-    assert reply.json()["refreshed"] is False
-
-
-def test_failed_downloads_are_rate_limited_too(client, key_file, monkeypatch):
-    calls = []
-
-    def failing_get(*_args, **_kwargs):
-        calls.append(1)
-        raise OSError("unreachable")
-
-    monkeypatch.setattr("orbitwatch.catalog.httpx.get", failing_get)
-    monkeypatch.setattr(catalog, "url", "https://tle.invalid")
-    monkeypatch.setattr(catalog, "last_attempt", 0.0)
-    for _ in range(3):
-        assert refresh_status(client, "first-key") == 200
     assert calls == [1]
 
 
