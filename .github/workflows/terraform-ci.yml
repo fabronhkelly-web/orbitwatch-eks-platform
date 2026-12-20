@@ -5,9 +5,9 @@ name: terraform-ci
 on:
   push:
     branches: [main]
-    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/*.sh", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/**", ".checkov.yaml", ".github/workflows/**"]
   pull_request:
-    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/*.sh", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/**", ".checkov.yaml", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -73,3 +73,12 @@ jobs:
           tar xzf "${DIR}.tar.gz" --strip-components=1 "${DIR}/promtool"
       - name: Test the SLO rules and alerts
         run: ./scripts/test-rules.sh "$PWD/promtool"
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Shell syntax
+        run: for f in scripts/*.sh; do bash -n "$f" || exit 1; done
+      - name: Incident timeline tests
+        run: python3 -m unittest discover scripts/tests
