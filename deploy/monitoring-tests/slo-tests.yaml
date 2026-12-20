@@ -1,0 +1,78 @@
+# promtool unit tests for the SLO and service rules (scripts/test-rules.sh, run in CI).
+# rules.yaml is rendered from deploy/helm/monitoring.
+rule_files: [rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: healthy traffic, no alert, full budget
+    interval: 1m
+    input_series: &healthy
+      - { series: 'orbitwatch_http_requests_total{namespace="orbitwatch",status="200"}', values: "0+300x600" }
+      - { series: 'orbitwatch_http_request_duration_seconds_bucket{namespace="orbitwatch",route="/satellites",le="0.3"}', values: "0+300x600" }
+      - { series: 'orbitwatch_http_request_duration_seconds_count{namespace="orbitwatch",route="/satellites"}', values: "0+300x600" }
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x600" }
+      - { series: 'orbitwatch_catalog_age_seconds{namespace="orbitwatch"}', values: "600x600" }
+      - { series: 'orbitwatch_catalog_source{namespace="orbitwatch",source="sample"}', values: "0x600" }
+    promql_expr_test:
+      - expr: orbitwatch:slo_budget_remaining:ratio
+        eval_time: 60m
+        exp_samples:
+          - { labels: 'orbitwatch:slo_budget_remaining:ratio{slo="availability"}', value: 1 }
+          - { labels: 'orbitwatch:slo_budget_remaining:ratio{slo="latency"}', value: 1 }
+      - expr: ALERTS
+        eval_time: 600m
+        exp_samples: []
+
+  - name: every request slow after 60 healthy minutes pages within 12 minutes and clears after the fix
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_http_requests_total{namespace="orbitwatch",status="200"}', values: "0+300x200" }
+      - { series: 'orbitwatch_http_request_duration_seconds_count{namespace="orbitwatch",route="/satellites"}', values: "0+300x200" }
+      # 60 good minutes, 20 minutes with none under 300 ms, then good again
+      - { series: 'orbitwatch_http_request_duration_seconds_bucket{namespace="orbitwatch",route="/satellites",le="0.3"}', values: "0+300x60 18000+0x19 18300+300x119" }
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x200" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchLatencyFastBurn",alertstate="firing"})', eval_time: 65m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchLatencyFastBurn",alertstate="firing"})', eval_time: 72m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchLatencyFastBurn"})', eval_time: 86m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname=~"OrbitWatchAvailability.*"})', eval_time: 80m, exp_samples: [] }
+
+  - name: 1% errors burn the 0.5% budget at 2x, a ticket and not a page
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_http_requests_total{namespace="orbitwatch",status="200"}', values: "0+297x600" }
+      - { series: 'orbitwatch_http_requests_total{namespace="orbitwatch",status="500"}', values: "0+3x600" }
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x600" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 500m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchAvailabilitySlowBurn",alertstate="firing",namespace="orbitwatch",service="orbitwatch",severity="warning",slo="availability"}', value: 1 }
+
+  - name: no app at all pages although the SLO rules have no data
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x10 0x10" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchDown",alertstate="firing",namespace="orbitwatch",service="orbitwatch",severity="critical"}', value: 1 }
+
+  - name: old cache, sample data and a failed refresh job
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x200" }
+      # Over 6 hours old from minute 10; back to fresh at minute 60; the sample from minute 100
+      - { series: 'orbitwatch_catalog_age_seconds{namespace="orbitwatch",pod="a"}', values: "21000+60x59 60+60x39 _x100" }
+      - { series: 'orbitwatch_catalog_source{namespace="orbitwatch",source="sample",pod="a"}', values: "0x99 1x100" }
+      - { series: 'kube_cronjob_status_last_schedule_time{namespace="orbitwatch",cronjob="orbitwatch-tle-refresh"}', values: "7200x99 14400x100" }
+      - { series: 'kube_cronjob_status_last_successful_time{namespace="orbitwatch",cronjob="orbitwatch-tle-refresh"}', values: "7210x200" }
+    promql_expr_test:
+      - { expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 5m, exp_samples: [] }
+      - { expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 40m, exp_samples: [{ labels: '{alertname="OrbitWatchCatalogStale"}', value: 1 }] }
+      - { expr: 'count by (alertname) (ALERTS{alertstate="firing"})', eval_time: 90m, exp_samples: [] }
+      - expr: 'count by (alertname) (ALERTS{alertstate="firing"})'
+        eval_time: 130m
+        exp_samples:
+          - { labels: '{alertname="OrbitWatchCatalogStale"}', value: 1 }
+          - { labels: '{alertname="OrbitWatchTleRefreshFailed"}', value: 1 }

@@ -1,0 +1,61 @@
+# Recording rules: orbitwatch:slo_errors:ratio_rate<window>{slo} = share of bad requests.
+# Probes and /metrics are not counted by the app at all.
+#   availability  bad = HTTP 5xx ("or vector(0)": no 5xx series yet means no errors)
+#   latency       bad = /satellites* slower than the threshold
+# The 30d rule is right for a real 30-day history; this lab keeps 24 hours (monitoring.tf).
+{{- $ns := .Values.app.namespace }}
+{{- $le := .Values.slo.latencyThresholdSeconds }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orbitwatch-slo
+  namespace: {{ .Release.Namespace }}
+spec:
+  groups:
+    - name: orbitwatch-slo-recording
+      rules:
+        {{- range $w := list "5m" "30m" "1h" "6h" "3d" "30d" }}
+        - record: orbitwatch:slo_errors:ratio_rate{{ $w }}
+          labels: { slo: availability }
+          expr: |
+            (sum(rate(orbitwatch_http_requests_total{namespace="{{ $ns }}",status=~"5.."}[{{ $w }}])) or vector(0))
+            /
+            sum(rate(orbitwatch_http_requests_total{namespace="{{ $ns }}"}[{{ $w }}]))
+        - record: orbitwatch:slo_errors:ratio_rate{{ $w }}
+          labels: { slo: latency }
+          expr: |
+            1 - (
+              sum(rate(orbitwatch_http_request_duration_seconds_bucket{namespace="{{ $ns }}",route=~"/satellites.*",le="{{ $le }}"}[{{ $w }}]))
+              /
+              sum(rate(orbitwatch_http_request_duration_seconds_count{namespace="{{ $ns }}",route=~"/satellites.*"}[{{ $w }}]))
+            )
+        {{- end }}
+        {{- range $slo, $o := .Values.slo.objectives }}
+        - record: orbitwatch:slo_budget:ratio
+          labels: { slo: {{ $slo }} }
+          expr: vector({{ $o.budget }})
+        {{- end }}
+        # 1 = untouched, 0 = used up, negative = the SLO is missed
+        - record: orbitwatch:slo_budget_remaining:ratio
+          expr: 1 - orbitwatch:slo_errors:ratio_rate30d / on (slo) orbitwatch:slo_budget:ratio
+
+    - name: orbitwatch-slo-alerts
+      rules:
+        {{- range $slo, $o := .Values.slo.objectives }}
+        {{- range $a := $.Values.burnAlerts }}
+        {{- $name := printf "OrbitWatch%s%s" (title $slo) $a.name }}
+        - alert: {{ $name }}
+          expr: |
+            orbitwatch:slo_errors:ratio_rate{{ $a.long }}{slo="{{ $slo }}"} > ({{ $a.factor }} * {{ $o.budget }})
+            and
+            orbitwatch:slo_errors:ratio_rate{{ $a.short }}{slo="{{ $slo }}"} > ({{ $a.factor }} * {{ $o.budget }})
+          for: {{ $a.for }}
+          labels: { severity: {{ $a.severity }}, service: orbitwatch, namespace: {{ $ns }} }
+          annotations:
+            summary: "OrbitWatch: {{ $o.summary }}"
+            description: >-
+              {{ "{{ $value | humanizePercentage }}" }} of requests were bad over the last {{ $a.long }}
+              (SLO: {{ $o.target }}% good). Burning more than {{ $a.factor }}x too fast, which spends {{ $a.spent }}.
+            runbook_url: {{ $.Values.runbooks }}/{{ $name }}.md
+        {{- end }}
+        {{- end }}

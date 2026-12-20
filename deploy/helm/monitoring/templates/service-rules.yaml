@@ -1,0 +1,51 @@
+{{- $ns := .Values.app.namespace }}
+{{- $labels := printf "service: orbitwatch, namespace: %s" $ns }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orbitwatch-service
+  namespace: {{ .Release.Namespace }}
+spec:
+  groups:
+    - name: orbitwatch-service-alerts
+      rules:
+        # The SLO alerts are computed from what the app reports. With no app there is nothing to
+        # compute and they stay silent, so this case needs its own alert.
+        - alert: OrbitWatchDown
+          expr: absent(up{job="orbitwatch",namespace="{{ $ns }}"} == 1)
+          for: 2m
+          labels: { severity: critical, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: Prometheus can't reach a single API pod"
+            description: No pod has answered a metrics scrape for 2 minutes. The API is probably down.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchDown.md
+
+        # Either the cache is old, or some pod has no cache and serves the 3 synthetic satellites
+        - alert: OrbitWatchCatalogStale
+          expr: |
+            max(orbitwatch_catalog_age_seconds{namespace="{{ $ns }}"}) > {{ int .Values.catalogMaxAgeSeconds }}
+            or
+            max(orbitwatch_catalog_source{namespace="{{ $ns }}",source="sample"}) == 1
+          for: 15m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: the orbit data is out of date"
+            description: >-
+              The TLE cache is older than 6 hours, or a pod is serving the bundled sample.
+              Positions are still answered but get less accurate.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchCatalogStale.md
+
+        # The last run started but never succeeded. Clears by itself after the next good run.
+        - alert: OrbitWatchTleRefreshFailed
+          expr: |
+            kube_cronjob_status_last_schedule_time{namespace="{{ $ns }}",cronjob="orbitwatch-tle-refresh"}
+              > kube_cronjob_status_last_successful_time{namespace="{{ $ns }}",cronjob="orbitwatch-tle-refresh"}
+            or
+            kube_cronjob_status_last_schedule_time{namespace="{{ $ns }}",cronjob="orbitwatch-tle-refresh"}
+              unless kube_cronjob_status_last_successful_time{namespace="{{ $ns }}",cronjob="orbitwatch-tle-refresh"}
+          for: 10m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: the orbit data refresh job failed"
+            description: The last run of the CronJob orbitwatch-tle-refresh did not succeed. The old data is still served.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchTleRefreshFailed.md

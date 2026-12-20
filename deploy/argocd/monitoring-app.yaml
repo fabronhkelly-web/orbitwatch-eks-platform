@@ -1,0 +1,35 @@
+# Scrape config, SLO rules, alerts, dashboards and Grafana's Ingress and password. Separate from
+# the app, so a change to a dashboard never touches a release. The monitoring stack itself is
+# installed by Terraform (terraform/platform/monitoring.tf).
+# The placeholders are filled in by apply_monitoring in scripts/lib.sh.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orbitwatch-monitoring
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/fabronhkelly-web/orbitwatch-eks-platform
+    path: deploy/helm/monitoring
+    targetRevision: main
+    helm:
+      parameters:
+        - name: grafana.host
+          value: GRAFANA_HOST_PLACEHOLDER
+        - name: grafana.certificateArn
+          value: CERTIFICATE_ARN_PLACEHOLDER # contains the account ID
+        - name: grafana.allowedCidr
+          value: ALLOWED_CIDR_PLACEHOLDER # the owner's IP address
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: monitoring
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 2m }

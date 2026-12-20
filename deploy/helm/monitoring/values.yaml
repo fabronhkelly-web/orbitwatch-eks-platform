@@ -1,0 +1,32 @@
+app:
+  namespace: orbitwatch
+
+# Passed to the Argo CD Application as Helm parameters, never committed (scripts/lib.sh):
+# the host, the certificate ARN (it contains the account ID) and the owner's IP address.
+grafana:
+  host: grafana.example.com
+  certificateArn: ""
+  allowedCidr: 192.0.2.1/32 # documentation address: nobody gets in until the real one is set
+  sslPolicy: ELBSecurityPolicy-TLS13-1-2-2021-06
+  ingressGroup: orbitwatch # the app's ALB
+  adminSecretName: orbitwatch/grafana-admin
+  region: us-east-1
+
+runbooks: https://github.com/fabronhkelly-web/orbitwatch-eks-platform/blob/main/docs/runbooks
+
+# The error budget is 1 - target. "errors" is the share of bad requests over a window.
+slo:
+  latencyThresholdSeconds: "0.3" # must be a bucket of the app's histogram
+  objectives:
+    availability: { target: "99.5", budget: "0.005", summary: "requests are failing with 5xx errors" }
+    latency: { target: "99", budget: "0.01", summary: "/satellites requests are taking longer than 300 ms" }
+
+# Burn rate 1 spends exactly the 30-day budget in 30 days. Thresholds from the Google SRE
+# workbook. Both windows must be over the threshold: the long one proves it matters, the
+# short one proves it is still happening, so the alert clears soon after the fix.
+burnAlerts:
+  - { name: FastBurn, long: 1h, short: 5m, factor: "14.4", for: 2m, severity: critical, spent: "2% of the 30-day error budget in 1 hour" }
+  - { name: MediumBurn, long: 6h, short: 30m, factor: "6", for: 5m, severity: critical, spent: "5% of the 30-day error budget in 6 hours" }
+  - { name: SlowBurn, long: 3d, short: 6h, factor: "1", for: 15m, severity: warning, spent: "10% of the 30-day error budget in 3 days" }
+
+catalogMaxAgeSeconds: 21600 # 6 hours = three missed refreshes

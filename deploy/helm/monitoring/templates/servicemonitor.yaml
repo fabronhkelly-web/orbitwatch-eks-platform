@@ -1,0 +1,17 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: orbitwatch
+  namespace: {{ .Release.Namespace }}
+spec:
+  namespaceSelector: { matchNames: [{{ .Values.app.namespace }}] }
+  selector:
+    matchLabels: { app: orbitwatch, metrics: "true" }
+  jobLabel: app # job="orbitwatch"
+  # Becomes rollouts_pod_template_hash: the canary analysis compares versions with it
+  podTargetLabels: [rollouts-pod-template-hash]
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 10s
+      scrapeTimeout: 5s

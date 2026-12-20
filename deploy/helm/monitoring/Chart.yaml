@@ -1,0 +1,6 @@
+apiVersion: v2
+name: orbitwatch-monitoring
+description: What is specific to OrbitWatch on top of the monitoring stack (scrape config, SLOs, alerts, dashboards, Grafana access)
+type: application
+version: 0.1.0
+appVersion: "1"

@@ -1,0 +1,13 @@
+# Grafana's sidecar loads every ConfigMap with this label. UI edits can't be saved: change the JSON.
+{{- range $path, $_ := .Files.Glob "dashboards/*.json" }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-{{ base $path | trimSuffix ".json" }}
+  namespace: {{ $.Release.Namespace }}
+  labels: { grafana_dashboard: "1" }
+data:
+  {{ base $path }}: |-
+{{ $.Files.Get $path | trim | indent 4 }}
+{{- end }}
