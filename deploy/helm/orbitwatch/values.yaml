@@ -15,7 +15,7 @@ env:
   # Fault injection: "0.3" makes the app return HTTP 500 for ~30% of API requests
   FAULT_ERROR_RATE: "0"
   # "800" adds 800 ms to every API request (scripts/p4.sh alert-test)
-  FAULT_LATENCY_MS: "0"
+  FAULT_LATENCY_MS: "800"
 
 # The orbit data: one CronJob downloads it, every API pod reads the ConfigMap
 tle:
