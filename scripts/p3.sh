@@ -158,7 +158,9 @@ https)
   c "openssl s_client -connect $HOST:443 -servername $HOST < /dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -enddate"
   c "openssl s_client -connect $HOST:443 -servername $HOST < /dev/null 2>/dev/null | grep -E '^ *(New, TLS|Protocol|Verif)' | sort -u"
   c "openssl s_client -connect $HOST:443 -servername $HOST -tls1_1 -cipher 'ALL:@SECLEVEL=0' < /dev/null 2>&1 | grep -E 'alert|Cipher is'"
-  openssl s_client -connect "$HOST:443" -servername "$HOST" -tls1_1 -cipher 'ALL:@SECLEVEL=0' < /dev/null 2>&1 | grep -q 'Cipher is (NONE)' || die "TLS 1.1 was not refused"
+  # Not piped into grep -q: openssl exits 1 when refused, and pipefail would report that
+  OUT=$(openssl s_client -connect "$HOST:443" -servername "$HOST" -tls1_1 -cipher 'ALL:@SECLEVEL=0' < /dev/null 2>&1)
+  grep -q 'alert protocol version' <<< "$OUT" || die "TLS 1.1 was not refused"
   echo "TLS 1.1 is refused"
   c "curl -s -w ' -> %{http_code}\n' https://$HOST/metrics"
   ok "https://$HOST is live; nobody created a DNS record by hand"

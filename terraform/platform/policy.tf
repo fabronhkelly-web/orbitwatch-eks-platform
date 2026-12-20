@@ -62,6 +62,9 @@ resource "helm_release" "kyverno" {
       }
     }
 
+    # A cluster-wide webhook that guards generated resources; there are no generate policies
+    features = { protectGenerationLabels = { enabled = false } }
+
     admissionController = {
       replicas     = 1 # lab; production: 3
       nodeSelector = local.system_nodes
