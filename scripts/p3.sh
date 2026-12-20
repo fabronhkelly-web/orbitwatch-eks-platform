@@ -36,14 +36,6 @@ fingerprint() { printf '%s characters, SHA-256 starts %s' "${#1}" "$(printf %s "
 read_key() { aws secretsmanager get-secret-value --secret-id orbitwatch/admin-key --query SecretString --output text | tr -d '\r\n'; }
 app_pods() { kubectl -n orbitwatch get pod -l app=orbitwatch --sort-by=.metadata.name -o custom-columns='POD:.metadata.name,STARTED:.status.startTime,RESTARTS:.status.containerStatuses[0].restartCount'; }
 
-# True if every pod of ServiceAccount $2 in namespace $1 got Pod Identity credentials
-has_creds() {
-  kubectl -n "$1" get pod -o json | python -c 'import json, sys
-pods = [p for p in json.load(sys.stdin)["items"] if p["spec"].get("serviceAccountName") == sys.argv[1]
-        and "deletionTimestamp" not in p["metadata"]]
-sys.exit(not pods or any("AWS_CONTAINER_CREDENTIALS_FULL_URI" not in json.dumps(p["spec"]) for p in pods))' "$2"
-}
-
 # Run a p2.sh release step while sampling the public URL. $1 = p2 step  $2 = release to count
 sampled_release() {
   local samples="$LOGDIR/traffic-$1.txt" pid rc
@@ -249,7 +241,7 @@ netpol-test)
   kubectl -n default wait --for=condition=Ready pod/netpol-test --timeout=120s > /dev/null || die "the test pod did not start"
   GET="curl -s -m 5 -o /dev/null -w '%{http_code}\n'"
   echo; echo "From a pod in namespace default (first a control, to show its network works):"
-  c "kubectl -n default exec netpol-test -- $GET http://prometheus-server.monitoring/-/ready" || die "the test pod has no network, so the test proves nothing"
+  c "kubectl -n default exec netpol-test -- $GET http://kps-prometheus.monitoring:9090/-/ready" || die "the test pod has no network, so the test proves nothing"
   for target in http://orbitwatch.orbitwatch/readyz "http://$IP:8080/readyz"; do
     c "kubectl -n default exec netpol-test -- $GET $target"; RC=$?
     [ "$RC" = 28 ] || die "expected a timeout (curl exit 28), got $RC"
@@ -257,8 +249,9 @@ netpol-test)
   done
   echo; echo "Allowed callers:"
   c "kubectl -n orbitwatch exec deploy/loadgen -- $GET http://orbitwatch/readyz" || die "the load generator is blocked"
-  c "kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget -qO- -T 5 http://orbitwatch.orbitwatch/readyz; echo"
-  kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget -qO- -T 5 http://orbitwatch.orbitwatch/readyz | grep -q ready || die "Prometheus is blocked"
+  # Prometheus's image has no shell to test from; its own scrapes are the proof
+  UP=$(prom 'sum(up{job="orbitwatch"})'); echo "Prometheus reaches $UP app pods"
+  [ "${UP%.*}" -ge 1 ] 2>/dev/null || die "Prometheus is blocked"
   ok "Other namespaces are blocked; the load generator and Prometheus are not"
   ;;
 

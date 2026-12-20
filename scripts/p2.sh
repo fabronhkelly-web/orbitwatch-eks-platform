@@ -31,19 +31,6 @@ install_tool() {
   mkdir -p "$HOME/bin" && cp "$d/$3" "$HOME/bin/$5" && rm -r "$d"
 }
 
-# A PromQL query from inside the pod: the node firewall blocks the API server proxy on port 9090
-prom() {
-  local q; q=$(python -c 'import sys,urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$1")
-  kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget -qO- "http://localhost:9090/api/v1/query?query=$q" \
-    | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "no data")'
-}
-
-commit_push() {  # $1 = file  $2 = message
-  git commit -q -m "$2" ${COMMIT_TRAILER:+-m "$COMMIT_TRAILER"} -- "$1" || die "nothing to commit"
-  git push -q origin HEAD:main || die "push failed"
-  git --no-pager log --oneline -1
-}
-
 # $1 = event  $2 = commit: wait for that app-ci run and show its jobs
 wait_ci() {
   local id=""
@@ -119,10 +106,11 @@ connect)
   hdr "kubectl, Karpenter and the add-ons"
   bash scripts/p1.sh connect || die "connect failed"
   for ns in argocd argo-rollouts monitoring; do
-    c "kubectl -n $ns wait --for=condition=Ready pod --all --field-selector=status.phase!=Succeeded --timeout=180s > /dev/null && kubectl -n $ns get pods" || die "$ns is not ready"
+    # Grafana starts later: Argo CD creates its password secret in the gitops step
+    c "kubectl -n $ns wait --for=condition=Ready pod -l app.kubernetes.io/name!=grafana --field-selector=status.phase!=Succeeded --timeout=180s > /dev/null && kubectl -n $ns get pods" || die "$ns is not ready"
   done
   c "helm list -A | awk '{print \$1, \$2, \$(NF-1), \$NF}' | column -t"
-  ok "Argo CD, Argo Rollouts and Prometheus are Running"
+  ok "Argo CD, Argo Rollouts and the monitoring stack are Running"
   ;;
 
 gitops)

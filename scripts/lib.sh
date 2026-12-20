@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared by p2.sh and p3.sh (sourced, not run). The caller sets PHASE and STEP.
+# Shared by p2.sh, p3.sh and p4.sh (sourced, not run). The caller sets PHASE and STEP.
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 export AWS_PROFILE=${AWS_PROFILE:-aws-lab} AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 export PATH="$HOME/bin:$PATH"
@@ -38,6 +38,17 @@ apply_app() {
     deploy/argocd/orbitwatch-app.yaml | kubectl apply -f - || die "could not apply the Application"
 }
 
+# The same for the monitoring Application. Only the owner's IP address may open Grafana
+apply_monitoring() {
+  local host cert cidr
+  host=$(tf platform output -raw grafana_host) && cert=$(tf platform output -raw certificate_arn) || die "missing Terraform outputs"
+  cidr=$(sed -nE 's/^api_allowed_cidrs *= *\["([^"]+)".*/\1/p' terraform/platform/terraform.tfvars)
+  [[ "$cidr" == */32 ]] || die "api_allowed_cidrs in terraform.tfvars must start with your own x.x.x.x/32"
+  printf '\n\033[1;36m$ sed "<fill in the host, certificate ARN and your IP>" deploy/argocd/monitoring-app.yaml | kubectl apply -f -\033[0m\n'
+  sed -e "s#GRAFANA_HOST_PLACEHOLDER.*#$host#" -e "s#CERTIFICATE_ARN_PLACEHOLDER.*#$cert#" -e "s#ALLOWED_CIDR_PLACEHOLDER.*#$cidr#" \
+    deploy/argocd/monitoring-app.yaml | kubectl apply -f - || die "could not apply the monitoring Application"
+}
+
 wait_app() {  # $1 = Argo CD Application  $2 = seconds. Sets APP_STATE
   local end=$(( $(date +%s) + $2 ))
   while [ "$(date +%s)" -lt "$end" ]; do
@@ -46,6 +57,32 @@ wait_app() {  # $1 = Argo CD Application  $2 = seconds. Sets APP_STATE
     sleep 3
   done
   return 1
+}
+
+commit_push() {  # $1 = file  $2 = message
+  git commit -q -m "$2" ${COMMIT_TRAILER:+-m "$COMMIT_TRAILER"} -- "$1" || die "nothing to commit"
+  git push -q origin HEAD:main || die "push failed"
+  git --no-pager log --oneline -1
+}
+
+# True if every pod of ServiceAccount $2 in namespace $1 got Pod Identity credentials
+has_creds() {
+  kubectl -n "$1" get pod -o json | python -c 'import json, sys
+pods = [p for p in json.load(sys.stdin)["items"] if p["spec"].get("serviceAccountName") == sys.argv[1]
+        and "deletionTimestamp" not in p["metadata"]]
+sys.exit(not pods or any("AWS_CONTAINER_CREDENTIALS_FULL_URI" not in json.dumps(p["spec"]) for p in pods))' "$2"
+}
+
+# curl from the load generator's pod, for cluster-internal URLs. The node firewall blocks the
+# API server's proxy on these ports, and the monitoring images have no shell to exec into
+in_cluster() { kubectl -n orbitwatch exec deploy/loadgen -- curl -s -m 20 "$@"; }
+# shellcheck disable=SC2034 # the last two are used by p4.sh
+PROM_URL=http://kps-prometheus.monitoring:9090 AM_URL=http://kps-alertmanager.monitoring:9093 LOKI_URL=http://loki.monitoring:3100
+
+# First value of a PromQL query
+prom() {
+  in_cluster -G --data-urlencode "query=$1" "$PROM_URL/api/v1/query" \
+    | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "no data")' | tr -d '\r'
 }
 
 # Push the same image with its manifest re-indented: identical layers, different digest, no

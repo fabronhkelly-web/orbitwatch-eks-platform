@@ -5,9 +5,9 @@ name: terraform-ci
 on:
   push:
     branches: [main]
-    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/*.sh", ".checkov.yaml", ".github/workflows/**"]
   pull_request:
-    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", ".checkov.yaml", ".github/workflows/**"]
+    paths: ["terraform/**", "k8s/**", "deploy/**", "app/Dockerfile", "docs/runbooks/**", "scripts/*.sh", ".checkov.yaml", ".github/workflows/**"]
   workflow_dispatch:
 
 permissions:
@@ -57,3 +57,19 @@ jobs:
           tar xzf "${FILE}" kyverno
       - name: Test the admission policies
         run: ./kyverno test deploy/policy-tests
+
+  alert-rules:
+    runs-on: ubuntu-latest
+    env:
+      PROMETHEUS_VERSION: 3.17.0 # the version the platform installs
+      PROMETHEUS_SHA256: 9a73a05033c76ccec9dba2285eabdd897d347186908fa79417356f915fdb9427
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Install promtool (checksum pinned)
+        run: |
+          DIR="prometheus-${PROMETHEUS_VERSION}.linux-amd64"
+          curl -fsSLO "https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}/${DIR}.tar.gz"
+          echo "${PROMETHEUS_SHA256}  ${DIR}.tar.gz" | sha256sum -c -
+          tar xzf "${DIR}.tar.gz" --strip-components=1 "${DIR}/promtool"
+      - name: Test the SLO rules and alerts
+        run: ./scripts/test-rules.sh "$PWD/promtool"
