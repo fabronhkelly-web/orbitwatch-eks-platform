@@ -16,8 +16,12 @@ spec:
     canary:
       # The ALB splits requests between these two Services by weight, so 20% means 20% of
       # requests whatever the pod count. Rollouts writes the weights into the Ingress.
-      stableService: orbitwatch-stable
-      canaryService: orbitwatch-canary
+      # Ping-pong: the Services take turns being stable. With a fixed stable and canary Service,
+      # every promotion and rollback re-registers the same pods in another target group, which
+      # caused short bursts of 503s and reset the readiness of healthy pods.
+      pingPong:
+        pingService: orbitwatch-ping
+        pongService: orbitwatch-pong
       trafficRouting:
         alb:
           ingress: orbitwatch

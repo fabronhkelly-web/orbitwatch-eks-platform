@@ -108,7 +108,7 @@ def refresh_status(client, key=None):
 def test_admin_refresh_with_the_right_key(client, key_file, monkeypatch):
     calls = []
     monkeypatch.setattr(catalog, "refresh", lambda: calls.append(1) or True)
-    monkeypatch.setattr(catalog, "last_refresh", 0.0)
+    monkeypatch.setattr(catalog, "last_attempt", 0.0)
     reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
     assert reply.status_code == 200
     assert reply.json()["refreshed"] is True
@@ -117,10 +117,25 @@ def test_admin_refresh_with_the_right_key(client, key_file, monkeypatch):
 
 def test_admin_refresh_downloads_at_most_once_a_minute(client, key_file, monkeypatch):
     monkeypatch.setattr(catalog, "refresh", lambda: pytest.fail("downloaded again"))
-    monkeypatch.setattr(catalog, "last_refresh", time.time())
+    monkeypatch.setattr(catalog, "last_attempt", time.time())
     reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
     assert reply.status_code == 200
     assert reply.json()["refreshed"] is False
+
+
+def test_failed_downloads_are_rate_limited_too(client, key_file, monkeypatch):
+    calls = []
+
+    def failing_get(*_args, **_kwargs):
+        calls.append(1)
+        raise OSError("unreachable")
+
+    monkeypatch.setattr("orbitwatch.catalog.httpx.get", failing_get)
+    monkeypatch.setattr(catalog, "url", "https://tle.invalid")
+    monkeypatch.setattr(catalog, "last_attempt", 0.0)
+    for _ in range(3):
+        assert refresh_status(client, "first-key") == 200
+    assert calls == [1]
 
 
 def test_admin_refresh_refuses_a_wrong_or_missing_key(client, key_file):

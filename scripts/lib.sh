@@ -67,16 +67,18 @@ PY
 
 # Find the app's ALB, its HTTPS listener and the canary target group. Returns 1 if there is none
 alb_setup() {
-  local host tgs
+  local host tgs canary=orbitwatch-ping
   host=$(kubectl -n orbitwatch get ingress orbitwatch -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null)
   [ -n "$host" ] || return 1
   ALB=$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$host'].LoadBalancerArn" --output text | tr -d '\r')
   [ -n "$ALB" ] || return 1
   LISTENER=$(aws elbv2 describe-listeners --load-balancer-arn "$ALB" --query 'Listeners[?Port==`443`].ListenerArn' --output text | tr -d '\r')
   tgs=$(aws elbv2 describe-target-groups --load-balancer-arn "$ALB" --query 'TargetGroups[].TargetGroupArn' --output text | tr -d '\r')
+  # The two Services take turns: the next canary is the one that is not stable now
+  [ "$(ro '{.status.canary.stablePingPong}')" = ping ] && canary=orbitwatch-pong
   # shellcheck disable=SC2086 # one argument per ARN
   TG_CANARY=$(aws elbv2 describe-tags --resource-arns $tgs --output text \
-    --query "TagDescriptions[?Tags[?Key=='ingress.k8s.aws/resource' && contains(Value, 'orbitwatch-canary')]].ResourceArn" | tr -d '\r')
+    --query "TagDescriptions[?Tags[?Key=='ingress.k8s.aws/resource' && contains(Value, '$canary')]].ResourceArn" | tr -d '\r')
   [ -n "$LISTENER" ] && [ -n "$TG_CANARY" ]
 }
 

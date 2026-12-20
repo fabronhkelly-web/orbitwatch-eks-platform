@@ -1,7 +1,7 @@
 # orbitwatch         every pod, stable and canary (what clients and the load generator use)
-# orbitwatch-stable  only the stable version; Argo Rollouts adds the pod hash to the selector
-# orbitwatch-canary  only the canary version
-{{- range list "orbitwatch" "orbitwatch-stable" "orbitwatch-canary" }}
+# orbitwatch-ping    one version each, behind the ALB; Argo Rollouts adds the pod hash to the
+# orbitwatch-pong    selector. Status field canary.stablePingPong says which one is stable
+{{- range list "orbitwatch" "orbitwatch-ping" "orbitwatch-pong" }}
 ---
 apiVersion: v1
 kind: Service

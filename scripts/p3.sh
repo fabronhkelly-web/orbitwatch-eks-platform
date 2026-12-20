@@ -50,6 +50,10 @@ sampled_release() {
   HOST=$(app_host) || die "no app host"
   python scripts/sample-traffic.py run "https://$HOST" "$samples" & pid=$!
   bash scripts/p2.sh "$1"; rc=$?
+  # Keep sampling while the old pods drain: that is part of the release too
+  for _ in $(seq 1 60); do
+    [ "$(kubectl -n orbitwatch get pod -l app=orbitwatch --no-headers | wc -l)" = "$(ro '{.spec.replicas}')" ] && break; sleep 2
+  done
   kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
   [ "$rc" = 0 ] || die "p2.sh $1 failed"
   printf '\n\033[1;36m$ python scripts/sample-traffic.py report   (requests from outside, through https://%s)\033[0m\n' "$HOST"

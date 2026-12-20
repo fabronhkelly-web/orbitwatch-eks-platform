@@ -154,6 +154,6 @@ def require_admin_key(x_api_key: str | None = Header(default=None)) -> None:
 
 @app.post("/admin/refresh", dependencies=[Depends(require_admin_key)])
 def admin_refresh():
-    recent = time.time() - catalog.last_refresh < ADMIN_REFRESH_MIN_SECONDS
+    recent = time.time() - catalog.last_attempt < ADMIN_REFRESH_MIN_SECONDS
     refreshed = False if recent else catalog.refresh()
     return {"refreshed": refreshed, "satellites": catalog.size, "source": catalog.source}

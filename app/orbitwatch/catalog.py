@@ -61,6 +61,7 @@ class Catalog:
         self._sats: dict[int, EarthSatellite] = {}
         self.source = "none"
         self.last_refresh = 0.0
+        self.last_attempt = 0.0  # also counts failed downloads
 
     # --- loading -------------------------------------------------------------
     def load_sample(self) -> None:
@@ -72,6 +73,7 @@ class Catalog:
             if not self._sats:
                 self.load_sample()
             return False
+        self.last_attempt = time.time()
         try:
             resp = httpx.get(self.url, timeout=15.0, follow_redirects=True)
             resp.raise_for_status()
