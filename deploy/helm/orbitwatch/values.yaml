@@ -23,7 +23,7 @@ tle:
   # CelesTrak updates every 2 hours and blocks clients that ask more often. At 17 minutes past,
   # not on the hour: scheduled jobs all over the world start at :00 (a thundering herd), so that
   # is when a shared service is most likely to be slow. On 2026-12-20 the 14:00 UTC run timed out.
-  schedule: "34 18 * * *"
+  schedule: "17 */2 * * *"
 
 # The real host and certificate ARN (it contains the account ID) are passed to the Argo CD
 # Application as Helm parameters, like the image repository (scripts/lib.sh apply_app).
@@ -47,7 +47,7 @@ networkPolicy:
 
 # Faults for the game day (docs/gameday). Always false on main, except while a scenario runs
 gameday:
-  blockCelesTrak: true # GD4: the refresh job can reach the cluster, but not the internet
+  blockCelesTrak: false # GD4: the refresh job can reach the cluster, but not the internet
 
 canary:
   pause: 60s # time at 20% and 50% before the error rate is checked
