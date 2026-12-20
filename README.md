@@ -19,29 +19,36 @@ with written postmortems, ML model serving, and tested backup/restore.
 |---|---|---|
 | 1. Foundation | Terraform remote state (S3 native locking), VPC, EKS with KMS-encrypted secrets and audit logs, Karpenter on Spot, ECR, app CI with Trivy, GitHub OIDC | ✅ Done |
 | 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | ✅ Done |
-| 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ⏳ Planned |
-| 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts | ⏳ Planned |
+| 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ✅ Done |
+| 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods (see [Issues](#issues-hit-and-fixes)) | ⏳ Planned |
 | 5. Game day | Injected failures, incident response, blameless postmortems with root cause | ⏳ Planned |
 | 6. ML serving | Orbit-anomaly model with MLflow versioning and model metrics | ⏳ Planned |
 | 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
 
-## Architecture (phases 1 and 2)
+## Architecture (phases 1 to 3)
 
 ```mermaid
 flowchart LR
   dev[git push main] --> gha[GitHub Actions<br/>ruff, pytest, Trivy]
-  gha -- "push (OIDC, no keys)" --> ecr[(ECR<br/>immutable tags)]
-  gha -- "cosign sign + verify<br/>(keyless)" --> ecr
-  gha -- "commit new image.tag" --> git[(Git main<br/>deploy/helm/orbitwatch)]
+  gha -- "push + cosign sign<br/>(OIDC, no keys)" --> ecr[(ECR<br/>immutable tags)]
+  gha -- "commit new image.tag" --> git[(Git main<br/>deploy/)]
+  user((User)) -- "HTTPS, TLS 1.2/1.3" --> alb[Application Load Balancer<br/>ACM certificate]
+  user -. "app.orbitwatch-fk.com" .-> r53[(Route 53)]
+  sm[(Secrets Manager<br/>KMS key)]
   subgraph vpc[VPC, 3 AZs]
+    alb
     subgraph eks[EKS]
       subgraph sys[system node group]
         argocd[Argo CD]
         rollouts[Argo Rollouts]
         prom[Prometheus]
         karp[Karpenter]
+        lbc[Load Balancer Controller]
+        edns[ExternalDNS]
+        eso[External Secrets]
+        kyv[Kyverno]
       end
-      subgraph apps[app nodes, Spot first]
+      subgraph apps["app nodes, Spot first (NetworkPolicy: default deny)"]
         stable[stable pods]
         canary[canary pods]
         load[load generator]
@@ -51,13 +58,19 @@ flowchart LR
   end
   git -- "polled every 60 s" --> argocd
   argocd -- sync --> rollouts
-  rollouts -- "20% → 50% → 100%<br/>or abort to 0%" --> canary
-  rollouts --> stable
-  load --> stable & canary
-  prom -- scrape --> stable & canary
+  alb -- "80% → 50% → 0%" --> stable
+  alb -- "20% → 50% → 100%<br/>or abort to 0%" --> canary
+  rollouts -- sets weights --> alb
   rollouts -- "canary success rate ≥ 95%?" --> prom
+  prom -- scrape --> stable & canary
+  load --> stable & canary
+  lbc -- manages --> alb
+  edns -- writes records --> r53
+  sm -- "read every minute" --> eso
+  eso -- "key as a mounted file" --> stable & canary
+  ecr --> kyv
+  kyv -- "admits signed images only" --> apps
   karp -- launches --> apps
-  ecr --> stable & canary
   stable & canary -- TLE download --> nat --> celestrak[(CelesTrak)]
 ```
 
@@ -69,7 +82,8 @@ flowchart LR
 | `GET /satellites/{norad_id}/position?at=ISO-8601` | Latitude, longitude and altitude, computed with SGP4 (Skyfield) |
 | `GET /conjunctions?threshold_km=50&hours=1` | Pairs that come within the threshold, with time of closest approach |
 | `GET /healthz`, `/readyz` | Liveness (process up) vs readiness (catalog loaded) |
-| `GET /metrics` | Prometheus metrics: requests, latency histogram, catalog size and age |
+| `GET /metrics` | Prometheus metrics: requests, latency histogram, catalog size and age. Inside the cluster only; the load balancer answers 404 |
+| `POST /admin/refresh` | Downloads the catalog again, at most once a minute. Needs the admin key in `X-API-Key` |
 
 If CelesTrak is unreachable the API keeps the last good catalog (or a bundled synthetic one), so a dependency
 outage degrades the service instead of taking it down. `FAULT_ERROR_RATE` and `FAULT_LATENCY_MS` inject failures
@@ -85,7 +99,12 @@ for the canary and game-day phases.
 | Node hardening | IMDSv2 only, hop limit 1 (pods can't read node credentials), encrypted gp3 volumes, SSM instead of SSH |
 | Workload hardening | Non-root UID, read-only root filesystem, all capabilities dropped, seccomp RuntimeDefault, Pod Security "restricted" on the namespace |
 | Audit | EKS control-plane audit logs and VPC flow logs to CloudWatch; Kubernetes secrets envelope-encrypted with KMS |
-| Signed releases | cosign keyless: the signature is tied to this repository's `app-ci` workflow on `main`, so there is no signing key to store or leak. Signed by digest. Enforced in the cluster in phase 3 (Kyverno) |
+| Signed releases | cosign keyless: the signature is tied to this repository's `app-ci` workflow on `main`, so there is no signing key to store or leak. Signed by digest |
+| Admission control | Kyverno refuses any pod in the app's namespace that isn't signed by that workflow, comes from another registry, uses `:latest`, or has no requests and limits. It fails closed, and only for that namespace, so a Kyverno outage can't block system pods |
+| TLS | ACM certificate, TLS 1.2 and 1.3 only, HTTP redirected to HTTPS |
+| Secrets | The admin key lives in Secrets Manager under its own KMS key. Terraform creates it with write-only arguments, so it isn't in the state file. Pods get it as a read-only file, never an environment variable, and it is never logged |
+| Least privilege for add-ons | EKS Pod Identity, one role per add-on: ExternalDNS can change only this hosted zone, External Secrets can read only `orbitwatch/*` |
+| Network policy | Default deny for incoming traffic. Only the load balancer's subnets, the load generator and Prometheus can reach the app. Outgoing traffic is still open |
 | Supply chain | Immutable image tags, every GitHub Action pinned by commit SHA, ECR scan on push, Trivy gate on fixable HIGH/CRITICAL, Checkov on Terraform/K8s/Dockerfile/workflows |
 
 ## Results
@@ -119,8 +138,8 @@ Evidence: [`docs/screenshots/`](docs/screenshots/), 00-bootstrap to 09-teardown.
 | CI | 11 pytest tests, Trivy and Checkov pass (Checkov: 302 checks passed, 0 failed, 11 justified skips) |
 | Teardown | 94 resources destroyed. A check afterwards found no NAT gateways, Elastic IPs, volumes, load balancers, network interfaces or log groups left |
 
-The canary shares traffic by pod count, so "20%" is one pod out of five. Exact percentages need a load balancer,
-which comes in phase 3.
+In phase 2 the canary shared traffic by pod count, so "20%" was one pod out of five. Phase 3 moves the split to the
+load balancer.
 
 | Evidence | Shows |
 |---|---|
@@ -134,9 +153,38 @@ which comes in phase 3.
 | [17-argocd-app-tree](docs/screenshots/17-argocd-app-tree.png) | Everything Argo CD manages, Synced and Healthy |
 | [18-teardown](docs/screenshots/18-teardown.png) | 94 resources destroyed, no orphaned instances |
 
+### Phase 3 (run 2026-12-19)
+| Check | Result |
+|---|---|
+| Platform | 126 resources in 16 min 24 s. The AWS Load Balancer Controller, ExternalDNS, External Secrets and Kyverno fit on the same two t3.medium system nodes |
+| GitOps | Policies first, then the app: Synced and Healthy in **107 s**, including the load balancer |
+| HTTPS | `https://app.orbitwatch-fk.com` with an Amazon-issued certificate and TLS 1.3. HTTP returns a 301, TLS 1.1 is refused. ExternalDNS created the DNS records |
+| Good release (2.0.2 → 2.0.3) | The load balancer moved traffic 20% → 50% → 100%. Measured from outside: 18.5% at the 20% step and 48.2% at the 50% step. **0 of 9,174 requests failed**, with never fewer than 4 ready pods. `git push` to 100% took 538 s, of which the canary was 344 s |
+| Bad release (30% injected errors) | **Rolled back automatically**: traffic was off the canary 138 s after the push and the rollback finished at 169 s. The analysis measured 72.4% and 76.9% success against a 95% minimum |
+| Impact of the bad release | It never got more than 20% of traffic. 79 of 4,201 requests (1.9%) got the injected error; the stable version answered 100% of its own |
+| Secret rotation | A new key in Secrets Manager was live in every pod after **62 s** and **106 s** (two runs), with no restarts. Old key 401, new key 200, and neither key appears in the app's logs |
+| Admission control | Refused: an unsigned copy of our own image, `busybox`, a `:latest` tag and a pod without limits. The signed image is admitted |
+| Network policy | A pod in another namespace times out on both the Service and the pod IP. The load generator and Prometheus get through |
+| CI | 18 pytest tests and 33 Kyverno policy tests pass. Checkov: 344 checks passed, 0 failed, 13 justified skips |
+
+The app was using its bundled 3-satellite sample in several of these runs, because CelesTrak was limiting downloads.
+The sample shows in some of the screenshots; the cause and the planned fix are in [Issues](#issues-hit-and-fixes).
+
+| Evidence | Shows |
+|---|---|
+| [19-addons-edge-running](docs/screenshots/19-addons-edge-running.png) | The new add-ons running, each with AWS access through Pod Identity |
+| [20-https-browser](docs/screenshots/20-https-browser.png) | Release 2.0.3 in a browser at its public address |
+| [21-https-curl-tls](docs/screenshots/21-https-curl-tls.png) | DNS records, redirect, certificate, TLS 1.3 accepted and TLS 1.1 refused |
+| [22-canary-alb-weights](docs/screenshots/22-canary-alb-weights.png) | Load balancer weights during the canary, and the traffic share measured from outside |
+| [23-secret-rotation](docs/screenshots/23-secret-rotation.png) | Key rotated in AWS and picked up by the same pods |
+| [24-kyverno-denies-unsigned](docs/screenshots/24-kyverno-denies-unsigned.png) | Four pods refused and the signed one admitted (output condensed) |
+| [25-networkpolicy-blocked](docs/screenshots/25-networkpolicy-blocked.png) | Another namespace blocked, allowed callers getting through |
+
 ## Run it
 
 See the phase guides in `docs/`. Short version:
+
+You need a domain with a Route 53 hosted zone; set `domain_name` in `terraform/platform/terraform.tfvars`.
 
 ```bash
 terraform -chdir=terraform/bootstrap init && terraform -chdir=terraform/bootstrap apply
@@ -144,14 +192,15 @@ terraform -chdir=terraform/platform init -backend-config="bucket=$(terraform -ch
 terraform -chdir=terraform/platform apply
 aws eks update-kubeconfig --name orbitwatch --region us-east-1
 kubectl apply -f k8s/karpenter/
-bash scripts/p2.sh gitops    # applies one Argo CD Application; Git does the rest
+bash scripts/p3.sh gitops    # applies two Argo CD Applications (policies, app); Git does the rest
 ```
 
 From then on nobody runs `kubectl apply` for the app. A push to `app/` is tested, scanned, signed and committed as a
 new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Argo Rollouts releases it as a canary.
-`scripts/p2.sh` lists the other steps (good release, bad release, signature check, UIs).
+`scripts/p3.sh` lists the other steps (HTTPS check, good and bad release, secret rotation, policy and network tests, UIs).
 
-Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform destroy`, then checks for orphans).
+Teardown: `bash scripts/p3.sh down`. It removes the app first, so the controllers delete the load balancer and DNS
+records, then Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
 
 ## Issues hit and fixes
 
@@ -169,8 +218,14 @@ Teardown: `./scripts/teardown.sh` (removes Karpenter nodes **before** `terraform
 | GitHub rejected `app-ci.yml` and no jobs ran | A `: ` inside a one-line `run:` is invalid YAML. actionlint caught it, but the push was not gated on the result | Used a block `run: \|`, and lint must now pass before pushing |
 | Reading Prometheus through the Kubernetes API proxy hung | The node security group only lets the control plane reach kubelet and webhook ports, not 9090 or 8080 | Kept the firewall closed; the runner script queries from inside the cluster with `kubectl exec` |
 | The UI check reported failure although the UI returned HTTP 200 | Windows `curl` cannot open `/dev/null` when MSYS path conversion is off | Redirected the output in the shell instead of using `curl -o` |
+| The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts, and all pods leave through one NAT gateway IP, so each release or scale-out looked like one client asking again and again. The app did what it was built to do: it fell back to the bundled sample and stayed ready | **Open, planned for phase 4:** one CronJob downloads the orbit data every 2 hours and caches it, and pods read the cache instead of CelesTrak. Done so far: `/admin/refresh` contacts CelesTrak at most once a minute per pod, including after a failed download |
+| The first canary through the load balancer lost 18 of 7,713 requests (HTTP 503), and a rollback left 1 ready pod | At promotion and rollback, Argo Rollouts switched which pods the stable and canary Services select. The load balancer then had to register healthy pods again | Switched to Rollouts' ping-pong mode: two fixed Services take turns being stable, so running pods stay registered. Repeat run: 0 of 9,174 failed, never fewer than 4 ready pods |
+| The signature policy would not have been enforced | Kyverno 1.20 no longer enforces the older `ClusterPolicy` kind | Wrote the policies as `ImageValidatingPolicy` and `ValidatingPolicy`, with 33 tests that run in CI |
+| A signature check alone would still admit any public image | It only looks at images from our own ECR repository | Added `restrict-image-sources`: only that repository, plus the load generator's image pinned by digest |
+| Allowing the VPC range in the NetworkPolicy would have allowed every pod | With the VPC CNI, pods get addresses from the VPC range too | Allowed only the public subnets, where the load balancer sits and no pods run |
+| Argo CD showed the policies application as Degraded | Kyverno's reports controller had no permission to read `pods/ephemeralcontainers`, which the policies cover | Added that one read permission in the Helm values |
 
 ## Cost
 
 About $8–12 per day while the cluster is up (EKS control plane $0.10/h, NAT gateway, two t3.medium system nodes,
-Spot app nodes). Torn down between sessions.
+Spot app nodes), plus a little for the load balancer since phase 3. Torn down between sessions.
