@@ -1,7 +1,7 @@
 ###############################################################################
-# Delivery add-ons: Argo CD (Git -> cluster), Argo Rollouts (canary releases) and a
-# minimal Prometheus (the canary's error rate). One replica each on the system nodes:
-# a lab, not HA. Public chart repositories, so no registry login is involved.
+# Delivery add-ons: Argo CD (Git -> cluster) and Argo Rollouts (canary releases; the
+# Prometheus it asks for the error rate is in monitoring.tf). One replica each on the system
+# nodes: a lab, not HA. Public chart repositories, so no registry login is involved.
 # The Argo CD Application itself is applied by scripts/p2.sh gitops.
 ###############################################################################
 
@@ -70,40 +70,4 @@ resource "helm_release" "argo_rollouts" {
   })]
 
   depends_on = [module.eks, module.argo_rollouts_pod_identity]
-}
-
-resource "helm_release" "prometheus" {
-  name             = "prometheus"
-  namespace        = "monitoring"
-  create_namespace = true
-  repository       = "https://prometheus-community.github.io/helm-charts"
-  chart            = "prometheus"
-  version          = var.prometheus_chart_version
-
-  values = [yamlencode({
-    server = {
-      nodeSelector     = local.system_nodes
-      retention        = "2h"
-      persistentVolume = { enabled = false } # short-lived data; phase 4 adds real storage
-      global           = { scrape_interval = "10s", scrape_timeout = "5s" }
-      resources        = { requests = { cpu = "100m", memory = "256Mi" }, limits = { memory = "768Mi" } }
-    }
-
-    # Only pods annotated prometheus.io/scrape. The chart's kubernetes-pods job also copies
-    # pod labels, including the rollouts-pod-template-hash the canary analysis filters on.
-    scrapeConfigs = {
-      for job in [
-        "kubernetes-api-servers", "kubernetes-nodes", "kubernetes-nodes-cadvisor",
-        "kubernetes-service-endpoints", "kubernetes-service-endpoints-slow",
-        "prometheus-pushgateway", "kubernetes-services", "kubernetes-pods-slow",
-      ] : job => { enabled = false }
-    }
-
-    alertmanager             = { enabled = false }
-    kube-state-metrics       = { enabled = false }
-    prometheus-node-exporter = { enabled = false }
-    prometheus-pushgateway   = { enabled = false }
-  })]
-
-  depends_on = [module.eks]
 }

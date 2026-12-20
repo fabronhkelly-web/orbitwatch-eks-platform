@@ -43,6 +43,18 @@ variable "system_node_instance_type" {
   default     = "t3.medium"
 }
 
+variable "system_node_count" {
+  description = "Three since phase 4: a t3.medium runs at most 17 pods, and two would be full with the monitoring stack."
+  type        = number
+  default     = 3
+}
+
+variable "alert_email" {
+  description = "Where alerts are sent. AWS sends a confirmation e-mail first. Set it in terraform.tfvars, which is git-ignored."
+  type        = string
+  sensitive   = true
+}
+
 variable "availability_zones" {
   description = "Three AZs pinned by name so the subnet layout never shifts when AWS adds a zone"
   type        = list(string)
@@ -67,10 +79,22 @@ variable "argo_rollouts_chart_version" {
   default     = "2.44.1"
 }
 
-variable "prometheus_chart_version" {
-  description = "prometheus-community/prometheus chart version (31.3.1 = Prometheus v3.17.0)."
+variable "kube_prometheus_stack_chart_version" {
+  description = "prometheus-community/kube-prometheus-stack chart version (96.9.1 = Prometheus Operator v0.96.0, Prometheus v3.17.0)."
   type        = string
-  default     = "31.3.1"
+  default     = "96.9.1"
+}
+
+variable "loki_chart_version" {
+  description = "grafana-community/loki chart version (22.6.0 = Loki 3.7.11)."
+  type        = string
+  default     = "22.6.0"
+}
+
+variable "alloy_chart_version" {
+  description = "grafana/alloy chart version (1.17.0 = Alloy v1.23.0)."
+  type        = string
+  default     = "1.17.0"
 }
 
 variable "lb_controller_chart_version" {

@@ -11,3 +11,6 @@ api_allowed_cidrs = ["203.0.113.10/32"]
 
 # A domain registered in Route 53 (its public hosted zone must exist)
 domain_name = "example.com"
+
+# Alerts are e-mailed here through SNS; confirm the subscription e-mail after the first apply
+alert_email = "oncall@example.com"

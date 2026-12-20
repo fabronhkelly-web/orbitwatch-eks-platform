@@ -48,8 +48,8 @@ module "eks" {
       capacity_type  = "ON_DEMAND"
 
       min_size     = 2
-      max_size     = 3
-      desired_size = 2
+      max_size     = 4
+      desired_size = var.system_node_count
 
       labels = {
         workload = "system"

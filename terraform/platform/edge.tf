@@ -1,5 +1,5 @@
 ###############################################################################
-# Edge: HTTPS for app.<domain>.
+# Edge: HTTPS for app.<domain> and grafana.<domain>, on one ALB.
 #   ACM certificate -> AWS Load Balancer Controller builds the ALB from the Ingress
 #   -> ExternalDNS writes the DNS record from the same Ingress.
 # The domain and its hosted zone belong to the owner's account, not to this stack:
@@ -17,8 +17,9 @@ data "aws_route53_zone" "main" {
 
 # --- Certificate (renews itself while the validation record exists) ----------
 resource "aws_acm_certificate" "app" {
-  domain_name       = local.app_host
-  validation_method = "DNS"
+  domain_name               = local.app_host
+  subject_alternative_names = [local.grafana_host]
+  validation_method         = "DNS"
 
   lifecycle {
     create_before_destroy = true
@@ -107,15 +108,15 @@ module "external_dns_pod_identity" {
 
   policy_statements = [
     {
-      sid       = "ChangeOnlyTheAppRecords"
+      sid       = "ChangeOnlyOurTwoHosts"
       actions   = ["route53:ChangeResourceRecordSets"]
       resources = [data.aws_route53_zone.main.arn]
-      # The app's record plus the TXT ownership records ExternalDNS keeps next to it.
+      # The app's and Grafana's records plus the TXT ownership records ExternalDNS keeps next to it.
       # The zone's NS, SOA and any other record are out of reach.
       condition = [{
         test     = "ForAllValues:StringLike"
         variable = "route53:ChangeResourceRecordSetsNormalizedRecordNames"
-        values   = [local.app_host, "*-${local.app_host}"]
+        values   = [local.app_host, "*-${local.app_host}", local.grafana_host, "*-${local.grafana_host}"]
       }]
     },
     {

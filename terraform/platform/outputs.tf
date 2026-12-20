@@ -27,6 +27,14 @@ output "app_host" {
   value = local.app_host
 }
 
+output "grafana_host" {
+  value = local.grafana_host
+}
+
+output "alerts_topic" {
+  value = aws_sns_topic.alerts.name
+}
+
 output "hosted_zone_id" {
   value = data.aws_route53_zone.main.zone_id
 }
