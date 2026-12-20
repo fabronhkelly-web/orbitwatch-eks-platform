@@ -203,7 +203,7 @@ The sample shows in some of the screenshots; the cause and the planned fix are i
 | Logs | JSON logs from every pod are searchable in Loki: 1,276 app lines in 5 minutes |
 | Grafana access | 401 without a login. From another IP address Grafana answers 404, while the app on the same load balancer answers 200 |
 | CI | 34 pytest tests, the alert-rule unit tests and 33 Kyverno policy tests pass. Checkov: 550 checks passed, 0 failed, 20 justified skips |
-| Teardown | Pending |
+| Teardown | One run: Kyverno and its webhooks removed first without a hang, then 136 resources destroyed (the 137th, Kyverno's Helm release, was already gone). A check afterwards found no load balancers, target groups, NAT gateways, Elastic IPs, volumes, network interfaces, secrets, SNS topics or log groups left, and only the NS and SOA records in the hosted zone |
 
 **Alert test.** A release that adds 800 ms to every request went out through Git, the same way as any other release. The
 canary let it through, because its analysis only checks for errors, so catching it was up to the latency SLO.
@@ -240,7 +240,7 @@ good data, the 09:00 run succeeded, and the alert resolved by itself with no hum
 | [31-alert-firing](docs/screenshots/31-alert-firing.png) | Alerts firing for the real 07:00 refresh failure, not for the alert test |
 | [32-alert-email](docs/screenshots/32-alert-email.png) | The same real incident, not the alert test: the FIRING e-mail for `OrbitWatchTleRefreshFailed`, started 14:10:07 UTC (07:10 local), with its runbook link |
 | [33-alert-resolved](docs/screenshots/33-alert-resolved.png) | The RESOLVED e-mail for that incident at 16:00:37 UTC (09:00 local). It cleared by itself when the 09:00 run succeeded, with no human action |
-| 34-teardown | The final destroy and empty leftovers lists (to be added) |
+| [34-teardown](docs/screenshots/34-teardown.png) | 136 resources destroyed in one run, and every phase 3 and phase 4 leftovers list empty |
 
 ## SLOs and alerts
 
@@ -325,7 +325,7 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | Reading Prometheus through the Kubernetes API proxy hung | The node security group only lets the control plane reach kubelet and webhook ports, not 9090 or 8080 | Kept the firewall closed; the runner script queries from inside the cluster with `kubectl exec` |
 | The UI check reported failure although the UI returned HTTP 200 | Windows `curl` cannot open `/dev/null` when MSYS path conversion is off | Redirected the output in the shell instead of using `curl -o` |
 | The app served 3 sample satellites instead of the 11 live ones | CelesTrak limits repeat downloads from one address. Every pod downloads the catalog when it starts and again every hour, and all pods leave through one NAT gateway IP. One pod got the live data, then all 17 later downloads by the running pods were refused with `403 Forbidden`, for at least two hours. The app did what it was built to do: new pods fell back to the bundled sample, the pod with live data kept it, and all of them stayed ready | **Fixed in phase 4:** one CronJob downloads the orbit data every 2 hours into a ConfigMap, and pods read only that. A run that finds data younger than 1 h 50 min doesn't contact CelesTrak |
-| Teardown stopped: uninstalling Kyverno timed out on its pre-delete hook | The chart's pre-delete jobs run an image from `ghcr.io`. Terraform had already removed the NAT gateway route, because nothing told it Kyverno still needed the internet, so most likely the image could not be pulled | That time: `helm uninstall --no-hooks`, deleted the leftover webhooks, `terraform state rm helm_release.kyverno`, then finished the destroy. Since then `teardown.sh` uninstalls Kyverno and its webhooks before `terraform destroy`, and the hooks are switched off in the Helm values |
+| Teardown stopped: uninstalling Kyverno timed out on its pre-delete hook | The chart's pre-delete jobs run an image from `ghcr.io`. Terraform had already removed the NAT gateway route, because nothing told it Kyverno still needed the internet, so most likely the image could not be pulled | That time: `helm uninstall --no-hooks`, deleted the leftover webhooks, `terraform state rm helm_release.kyverno`, then finished the destroy. Since then `teardown.sh` uninstalls Kyverno and its webhooks before `terraform destroy`, and the hooks are switched off in the Helm values. Confirmed on a real cluster at the phase 4 teardown |
 | The first canary through the load balancer lost 18 of 7,713 requests (HTTP 503), and a rollback left 1 ready pod | At promotion and rollback, Argo Rollouts switched which pods the stable and canary Services select. The load balancer then had to register healthy pods again | Switched to Rollouts' ping-pong mode: two fixed Services take turns being stable, so running pods stay registered. Repeat run: 0 of 9,174 failed, never fewer than 4 ready pods |
 | The signature policy would not have been enforced | Kyverno 1.20 no longer enforces the older `ClusterPolicy` kind | Wrote the policies as `ImageValidatingPolicy` and `ValidatingPolicy`, with 33 tests that run in CI |
 | A signature check alone would still admit any public image | It only looks at images from our own ECR repository | Added `restrict-image-sources`: only that repository, plus the load generator's image pinned by digest |
