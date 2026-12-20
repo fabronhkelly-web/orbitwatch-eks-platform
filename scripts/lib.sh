@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Shared by p2.sh to p5.sh and timeline.sh (sourced, not run). The caller sets PHASE and STEP.
+# shellcheck disable=SC2034 # whole file: variables used by the scripts that source it
 export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 export AWS_PROFILE=${AWS_PROFILE:-aws-lab} AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
 export PATH="$HOME/bin:$PATH"
@@ -31,8 +32,8 @@ running_digest() { kubectl -n orbitwatch get pod -l app=orbitwatch -o jsonpath='
 # Fill in what is not committed (account ID, host) and apply the app's Argo CD Application
 apply_app() {
   local repo host cert
-  repo=$(tf platform output -raw ecr_repository_url) && host=$(tf platform output -raw app_host) \
-    && cert=$(tf platform output -raw certificate_arn) || die "missing Terraform outputs"
+  { repo=$(tf platform output -raw ecr_repository_url) && host=$(tf platform output -raw app_host) \
+    && cert=$(tf platform output -raw certificate_arn); } || die "missing Terraform outputs"
   printf '\n\033[1;36m$ sed "<fill in the ECR URL, host and certificate ARN>" deploy/argocd/orbitwatch-app.yaml | kubectl apply -f -\033[0m\n'
   sed -e "s#IMAGE_REPOSITORY_PLACEHOLDER.*#$repo#" -e "s#APP_HOST_PLACEHOLDER.*#$host#" -e "s#CERTIFICATE_ARN_PLACEHOLDER.*#$cert#" \
     deploy/argocd/orbitwatch-app.yaml | kubectl apply -f - || die "could not apply the Application"
@@ -41,7 +42,7 @@ apply_app() {
 # The same for the monitoring Application. Only the owner's IP address may open Grafana
 apply_monitoring() {
   local host cert cidr
-  host=$(tf platform output -raw grafana_host) && cert=$(tf platform output -raw certificate_arn) || die "missing Terraform outputs"
+  { host=$(tf platform output -raw grafana_host) && cert=$(tf platform output -raw certificate_arn); } || die "missing Terraform outputs"
   cidr=$(sed -nE 's/^api_allowed_cidrs *= *\["([^"]+)".*/\1/p' terraform/platform/terraform.tfvars)
   [[ "$cidr" == */32 ]] || die "api_allowed_cidrs in terraform.tfvars must start with your own x.x.x.x/32"
   printf '\n\033[1;36m$ sed "<fill in the host, certificate ARN and your IP>" deploy/argocd/monitoring-app.yaml | kubectl apply -f -\033[0m\n'
@@ -76,7 +77,6 @@ sys.exit(not pods or any("AWS_CONTAINER_CREDENTIALS_FULL_URI" not in json.dumps(
 # curl from the load generator's pod, for cluster-internal URLs. The node firewall blocks the
 # API server's proxy on these ports, and the monitoring images have no shell to exec into
 in_cluster() { kubectl -n orbitwatch exec deploy/loadgen -- curl -s -m 20 "$@"; }
-# shellcheck disable=SC2034 # used by the scripts that source this
 PROM_URL=http://kps-prometheus.monitoring:9090 AM_URL=http://kps-alertmanager.monitoring:9093 LOKI_URL=http://loki.monitoring:3100
 
 # First value of a PromQL query
@@ -109,6 +109,7 @@ alb_setup() {
   [ -n "$host" ] || return 1
   ALB=$(aws elbv2 describe-load-balancers --query "LoadBalancers[?DNSName=='$host'].LoadBalancerArn" --output text | tr -d '\r')
   [ -n "$ALB" ] || return 1
+  # shellcheck disable=SC2016 # the backticks are JMESPath, not shell
   LISTENER=$(aws elbv2 describe-listeners --load-balancer-arn "$ALB" --query 'Listeners[?Port==`443`].ListenerArn' --output text | tr -d '\r')
   tgs=$(aws elbv2 describe-target-groups --load-balancer-arn "$ALB" --query 'TargetGroups[].TargetGroupArn' --output text | tr -d '\r')
   # The two Services take turns: the next canary is the one that is not stable now

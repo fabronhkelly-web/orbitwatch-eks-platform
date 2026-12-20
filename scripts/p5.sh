@@ -7,7 +7,7 @@
 #   connect         kubeconfig, Karpenter, all add-ons
 #   gitops          policies, app and monitoring Applications
 #   steady          the baseline every scenario starts from and has to return to
-#   gd1             slow release: the fixed alert test of phase 4
+#   gd1             slow release: the fixed alert test of phase 4. Run it last
 #   gd2             Spot interruption of one app node (AWS FIS)
 #   gd3             loss of one Availability Zone (cordon and drain; GD3_ZONE=us-east-1a picks it)
 #   gd4             CelesTrak unreachable for the refresh job
@@ -64,6 +64,7 @@ wait_steady() {  # $1 = seconds
 mark_at() { printf '%s %s\n' "$1" "${*:2}" >> "$MARKS"; printf '%s  +%4ds  %s\n' "$(date -d "@$1" +%T)" "$(( $1 - T0 ))" "${*:2}"; }
 mark() { mark_at "$(date +%s)" "$@"; }
 
+# shellcheck disable=SC2329 # called by the EXIT trap
 cleanup() {  # whatever happens, no fault stays behind
   local i
   trap - EXIT
@@ -200,7 +201,7 @@ steady)
   SCHEDULE=$(kubectl -n orbitwatch get cronjob orbitwatch-tle-refresh -o jsonpath='{.spec.schedule}')
   [ "$SCHEDULE" = "17 */2 * * *" ] || die "the refresh job's schedule is \"$SCHEDULE\""
   c "curl -s https://$HOST/readyz; echo"
-  curl -s -m 10 "https://$HOST/readyz" | grep -q '"source":"celestrak-cache"' || die "not serving the live catalog"
+  grep -q '"source":"celestrak-cache"' <<< "$(curl -s -m 10 "https://$HOST/readyz")" || die "not serving the live catalog"
   echo; echo "Good requests in the last hour: availability $(prom '1 - orbitwatch:slo_errors:ratio_rate1h{slo="availability"}'), latency $(prom '1 - orbitwatch:slo_errors:ratio_rate1h{slo="latency"}')"
   echo "Hours of history in Prometheus: $(prom 'round((time() - process_start_time_seconds{job="kps-prometheus"}) / 3600, 0.1)')"
   echo "Kyverno scraped: $(prom 'max(up{job="kyverno-svc-metrics"})')"
@@ -244,14 +245,14 @@ gd2)
       [ -n "$ID" ] && NODE=$(kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.spec.providerID}{"\n"}{end}' | awk -v id="$ID" 'index($2,id){print $1}')
       [ -n "$NODE" ] && mark "FIS chose $NODE"
     fi
-    if [ -n "$NODE" ] && [ -z "$CORDONED" ] && kubectl get node "$NODE" -o jsonpath='{.spec.taints[*].key} {.spec.unschedulable} {.metadata.deletionTimestamp}' 2>/dev/null | grep -qE 'disrupted|true|20[0-9]{2}-'; then
+    if [ -n "$NODE" ] && [ -z "$CORDONED" ] && grep -qE 'disrupted|true|20[0-9]{2}-' <<< "$(kubectl get node "$NODE" -o jsonpath='{.spec.taints[*].key} {.spec.unschedulable} {.metadata.deletionTimestamp}' 2>/dev/null)"; then
       CORDONED=$(date +%s); mark "Karpenter took $NODE out of service"
     fi
     if [ -z "$NEWREADY" ]; then
       NEW=$(kubectl get nodes --no-headers | awk '$2=="Ready"{print "node/"$1}' | grep -vxF "$BEFORE" | head -1)
       [ -n "$NEW" ] && { NEWREADY=$(date +%s); mark "replacement ${NEW#node/} is Ready"; }
     fi
-    if [ -n "$NODE" ] && [ -z "$GONE" ] && kubectl get node "$NODE" 2>&1 | grep -q NotFound; then GONE=$(date +%s); mark "$NODE is gone"; fi
+    if [ -n "$NODE" ] && [ -z "$GONE" ] && grep -q NotFound <<< "$(kubectl get node "$NODE" 2>&1)"; then GONE=$(date +%s); mark "$NODE is gone"; fi
     if [ -n "$GONE" ] && app_is_whole; then WHOLE=$(date +%s); mark "all pods ready again"; break; fi
     sleep 3
   done
@@ -325,7 +326,7 @@ gd4)
   # by hand is invisible to it. Nothing reaches CelesTrak, so its 2-hour rule is kept
   AT=$(date -u -d '+5 minutes' '+%-M %-H * * *')
   sed -i -e "s|^  schedule: \"17 \*/2 \* \* \*\"|  schedule: \"$AT\"|" -e 's|^  blockCelesTrak: false|  blockCelesTrak: true|' $VALUES
-  grep -qF "schedule: \"$AT\"" $VALUES && grep -q 'blockCelesTrak: true' $VALUES || { git checkout -q -- $VALUES; die "could not edit $VALUES"; }
+  { grep -qF "schedule: \"$AT\"" $VALUES && grep -q 'blockCelesTrak: true' $VALUES; } || { git checkout -q -- $VALUES; die "could not edit $VALUES"; }
   c "git --no-pager diff -U0 $VALUES | grep '^[+-] '"
   commit_push $VALUES "Game day 4 on purpose: the refresh job can't reach CelesTrak"; BAD=$(git rev-parse HEAD)
   UNDO+=(revert_fault)
@@ -340,7 +341,7 @@ gd4)
   kubectl -n orbitwatch wait --for=condition=Failed "$JOB" --timeout=330s > /dev/null || die "the job did not fail: did the block hold?"
   T0=$(date +%s); mark "scheduled refresh failed"
   c "kubectl -n orbitwatch logs $JOB"
-  kubectl -n orbitwatch logs "$JOB" | grep -q '"stage": "celestrak"' || die "the log does not blame CelesTrak"
+  grep -q '"stage": "celestrak"' <<< "$(kubectl -n orbitwatch logs "$JOB")" || die "the log does not blame CelesTrak"
   SINCE=$(date -u +%FT%TZ)
   wait_alert $ALERT firing 900 || die "$ALERT did not fire"
   DETECTED=$(date +%s); mark "$ALERT firing"
@@ -370,6 +371,7 @@ gd5)
   GOOD='{ requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } }'
   TMP=$(mktemp -d) || die "no temporary directory"
   U=$(push_unsigned "$D" "$TMP" "unsigned-gd5-$(date +%s)") && [ -n "$U" ] || die "could not push the unsigned test image"
+  # shellcheck disable=SC2329 # called through UNDO
   drop_unsigned() { aws ecr batch-delete-image --repository-name orbitwatch --image-ids "imageDigest=$U" > /dev/null && echo "(unsigned test image deleted)"; rm -rf "${TMP:?}"; }
   UNDO+=(drop_unsigned)
   T0=$(date +%s) SINCE=$(date -u +%FT%TZ)

@@ -65,7 +65,7 @@ jobs:
           echo "image_tag=${IMAGE_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Build
-        run: docker build -t orbitwatch:${IMAGE_TAG} app
+        run: docker build -t "orbitwatch:${IMAGE_TAG}" app
 
       - name: Scan image (fail on fixable HIGH/CRITICAL)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0 (pinned by SHA)

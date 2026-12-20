@@ -93,7 +93,7 @@ print(f"\nConfigMap orbitwatch-tle: {len(t)} bytes, {n} satellites, refreshed {i
 
 observe)
   hdr "metrics, logs, rules, alerts and Grafana"; login
-  GRAFANA=$(tf platform output -raw grafana_host) && HOST=$(tf platform output -raw app_host) || die "missing Terraform outputs"
+  { GRAFANA=$(tf platform output -raw grafana_host) && HOST=$(tf platform output -raw app_host); } || die "missing Terraform outputs"
   echo; echo "Scrape targets up: $(prom 'sum(up)') of $(prom 'count(up)')"
   echo; echo 'up{job=~".*orbitwatch.*"}'
   in_cluster -G --data-urlencode 'query=up{job=~".*orbitwatch.*"}' "$PROM_URL/api/v1/query" | python -c 'import json,sys

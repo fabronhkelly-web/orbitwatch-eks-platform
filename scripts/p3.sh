@@ -29,8 +29,8 @@ admin_status() {
   printf 'header = "X-API-Key: %s"\n' "$1" | curl -s -m 20 -K - -X POST -w '\n%{http_code}' "https://$HOST/admin/refresh" | tail -1
 }
 admin_streak() {  # $1 = key  $2 = wanted status  $3 = how many in a row (the ALB picks a pod each time)
-  local i
-  for i in $(seq 1 "$3"); do [ "$(admin_status "$1")" = "$2" ] || return 1; done
+  local _
+  for _ in $(seq 1 "$3"); do [ "$(admin_status "$1")" = "$2" ] || return 1; done
 }
 fingerprint() { printf '%s characters, SHA-256 starts %s' "${#1}" "$(printf %s "$1" | sha256sum | cut -c1-8)"; }
 read_key() { aws secretsmanager get-secret-value --secret-id orbitwatch/admin-key --query SecretString --output text | tr -d '\r\n'; }
@@ -106,7 +106,7 @@ gitops)
 
 https)
   hdr "HTTPS, DNS and TLS"; login
-  HOST=$(app_host) && ZONE=$(tf platform output -raw hosted_zone_id) || die "no Terraform outputs"
+  { HOST=$(app_host) && ZONE=$(tf platform output -raw hosted_zone_id); } || die "no Terraform outputs"
   alb_setup || die "no ALB yet: run gitops first"
   aws elbv2 wait load-balancer-available --load-balancer-arns "$ALB" || die "the ALB is not active"
   # Ask Route 53 first: a lookup before the record exists would be cached as "no such name"
@@ -117,11 +117,11 @@ https)
   [ "$n" = 1 ] || die "ExternalDNS has not created $HOST"
   c "aws elbv2 describe-load-balancers --load-balancer-arns $ALB --query 'LoadBalancers[0].{Name:LoadBalancerName,Scheme:Scheme,State:State.Code,Type:Type}' --output table"
   c "aws route53 list-resource-record-sets --hosted-zone-id $ZONE --query \"ResourceRecordSets[?contains(Name,'$HOST') && Type!='CNAME'].{Name:Name,Type:Type,Alias:AliasTarget.DNSName,Text:ResourceRecords[0].Value}\" --output table"
-  for _ in $(seq 1 60); do curl -s -m 5 "https://$HOST/readyz" | grep -q ready && break; sleep 5; done
+  for _ in $(seq 1 60); do grep -q ready <<< "$(curl -s -m 5 "https://$HOST/readyz")" && break; sleep 5; done
   c "nslookup -type=A $HOST 2>/dev/null | sed -E 's/[0-9]{1,3}(\\.[0-9]{1,3}){3}/<ip>/g'"
   c "curl -sI http://$HOST | grep -iE '^(HTTP|location|server)'" || die "no answer on port 80"
   c "curl -s https://$HOST/readyz; echo"
-  curl -s -m 10 "https://$HOST/readyz" | grep -q ready || die "HTTPS does not work"
+  grep -q ready <<< "$(curl -s -m 10 "https://$HOST/readyz")" || die "HTTPS does not work"
   c "curl -s https://$HOST/satellites/25544/position; echo"
   c "openssl s_client -connect $HOST:443 -servername $HOST < /dev/null 2>/dev/null | openssl x509 -noout -subject -issuer -enddate"
   c "openssl s_client -connect $HOST:443 -servername $HOST < /dev/null 2>/dev/null | grep -E '^ *(New, TLS|Protocol|Verif)' | sort -u"

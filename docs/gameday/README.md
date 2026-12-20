@@ -63,7 +63,10 @@ Phase 4, to compare with scenario 1: firing 523 s after the canary started, and 
 minutes longer than needed because of a bug in the test script.
 
 ## Run it
+Order: 2, 3, 4, 5, then 1. After a slow release, the latency SlowBurn ticket can stay active for up to 6 hours, and the
+next scenario may not start while an alert is active.
+
 ```bash
 bash scripts/p5.sh steady   # the baseline
-bash scripts/p5.sh gd1      # ... to gd5, one at a time
+bash scripts/p5.sh gd2      # then gd3, gd4, gd5 and gd1, one at a time
 ```

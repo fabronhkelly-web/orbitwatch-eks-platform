@@ -14,7 +14,7 @@ PHASE=5 STEP=timeline
 [ $# = 3 ] || { sed -n '2,9p' "$0"; exit 1; }
 [[ "$1" =~ Z$ && "$2" =~ Z$ ]] || die "give both times in UTC, like 2026-12-20T14:00:00Z"
 [[ "$3" =~ ^[A-Za-z0-9._-]+$ ]] || die "the name may only have letters, digits, dots, dashes and underscores"
-FROM=$(date -u -d "$1" +%s) && TO=$(date -u -d "$2" +%s) || die "not a time: $1 or $2"
+{ FROM=$(date -u -d "$1" +%s) && TO=$(date -u -d "$2" +%s); } || die "not a time: $1 or $2"
 [ "$FROM" -lt "$TO" ] || die "the start must be before the end"
 NAME=$3 OUT="$LOGDIR/timeline-$3.md"
 RAW=$(mktemp -d) || die "no temporary directory"

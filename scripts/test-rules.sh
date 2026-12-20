@@ -11,7 +11,7 @@ helm template orbitwatch-monitoring deploy/helm/monitoring --namespace monitorin
 cp deploy/monitoring-tests/slo-tests.yaml "$OUT/"
 "$PROMTOOL" check rules "$OUT/rules.yaml"
 (cd "$OUT" && "$PROMTOOL" test rules slo-tests.yaml)
-for alert in $(sed -nE 's/^ *- alert: (.*)$/\1/p' "$OUT/rules.yaml"); do
+while read -r alert; do
   [ -f "docs/runbooks/$alert.md" ] || { echo "docs/runbooks/$alert.md is missing"; exit 1; }
-done
+done < <(sed -nE 's/^ *- alert: (.*)$/\1/p' "$OUT/rules.yaml")
 echo "Every alert has a runbook"

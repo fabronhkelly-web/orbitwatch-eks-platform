@@ -49,7 +49,7 @@ bootstrap)
   hdr "1.3 + 1.4 bootstrap: state bucket and CI role"; login
   c 'aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[].Arn" --output text'
   EXTRA=""
-  if aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[].Arn" --output text | grep -q token.actions.githubusercontent.com; then
+  if grep -q token.actions.githubusercontent.com <<< "$(aws iam list-open-id-connect-providers --query "OpenIDConnectProviderList[].Arn" --output text)"; then
     EXTRA="-var create_github_oidc_provider=false"; echo "GitHub OIDC provider already exists -> reusing it"
   fi
   c "terraform -chdir=terraform/bootstrap init -input=false -no-color | tail -3"
@@ -69,7 +69,7 @@ vars)
   KMIN=$(echo "$KV" | cut -d. -f2); K8S=""
   for pair in 1.37:15 1.36:13 1.35:9 1.34:6 1.33:5; do
     v=${pair%:*}; need=${pair#*:}
-    if echo " $EKSV " | grep -q " $v " && [ "$KMIN" -ge "$need" ]; then K8S=$v; break; fi
+    if grep -q " $v " <<< " $EKSV " && [ "$KMIN" -ge "$need" ]; then K8S=$v; break; fi
   done
   [ -n "$K8S" ] || die "no compatible Kubernetes version found"
   echo "Chosen Kubernetes version: $K8S (newest that Karpenter $KV supports)"
@@ -104,7 +104,8 @@ apply)
   c "terraform -chdir=terraform/platform apply -input=false -no-color tfplan 2>&1 | grep -E 'Creation complete|Error|Apply complete' | grep -vE 'aws_iam_role_policy_attachment|aws_iam_policy_document' | tail -25"
   c "terraform -chdir=terraform/platform output -no-color | grep -vE 'arn:aws'"
   echo "Elapsed: $((SECONDS/60)) min $((SECONDS%60)) s"
-  tf platform output -raw cluster_name >/dev/null 2>&1 && ok "Platform applied" || die "apply did not finish"
+  tf platform output -raw cluster_name >/dev/null 2>&1 || die "apply did not finish"
+  ok "Platform applied"
   ;;
 
 connect)
@@ -113,7 +114,7 @@ connect)
   c "kubectl get nodes -L workload,node.kubernetes.io/instance-type"
   c "kubectl -n kube-system get pods -l app.kubernetes.io/name=karpenter"
   c "kubectl apply -f k8s/karpenter/"
-  for i in $(seq 1 12); do kubectl get ec2nodeclass default -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null | grep -q True && break; sleep 10; done
+  for _ in $(seq 1 12); do grep -q True <<< "$(kubectl get ec2nodeclass default -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" && break; sleep 10; done
   c "kubectl get ec2nodeclass,nodepool"
   ok "Karpenter ready"
   ;;
@@ -125,7 +126,7 @@ ci)
   read -r ID SHA < <(gh run list --workflow app-ci --branch main --event push --limit 1 --json databaseId,headSha -q '.[0] | "\(.databaseId) \(.headSha)"')
   [ -n "$ID" ] || die "no app-ci push run found on main"
   c "gh run rerun $ID" || die "could not re-run app-ci"
-  for i in $(seq 1 30); do [ "$(gh run view "$ID" --json status -q .status)" != completed ] && break; sleep 2; done
+  for _ in $(seq 1 30); do [ "$(gh run view "$ID" --json status -q .status)" != completed ] && break; sleep 2; done
   c "gh run watch $ID --exit-status --interval 15 > /dev/null; R=\$?; gh run view $ID; exit \$R" || die "app-ci failed"
   aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="${SHA:0:12}" >/dev/null || die "image ${SHA:0:12} is not in ECR"
   c "aws ecr describe-images --repository-name orbitwatch --query 'sort_by(imageDetails,&imagePushedAt)[-1].{tag:imageTags[0],pushed:imagePushedAt,scan:imageScanStatus.status}' --output table"
