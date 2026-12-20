@@ -15,31 +15,12 @@
 #   down              teardown (type yes at the prompt)
 set -uo pipefail
 
-export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
-export AWS_PROFILE=${AWS_PROFILE:-aws-lab} AWS_REGION=us-east-1 AWS_DEFAULT_REGION=us-east-1
-export PATH="$HOME/bin:$PATH"
 cd "$(dirname "$0")/.." || exit 1
+PHASE=2 STEP=${1:-}
+. scripts/lib.sh
 
 COSIGN_VERSION=v3.1.7
 ROLLOUTS_VERSION=v1.11.0
-VALUES=deploy/helm/orbitwatch/values.yaml
-ISSUER=https://token.actions.githubusercontent.com
-
-STEP=${1:-}
-LOGDIR=../.ow-logs
-mkdir -p "$LOGDIR"
-LOG="$LOGDIR/p2-${STEP:-none}.log"
-
-c() { printf '\n\033[1;36m$ %s\033[0m\n' "$*"; bash -o pipefail -c "$*"; }   # show, then run
-hdr() { printf '\n\033[1;33m===== OrbitWatch Phase 2 | %s | %s =====\033[0m\n' "$1" "$(date '+%F %T')"; }
-ok() { printf '\n\033[1;32m✔ %s\033[0m\n' "$*"; }
-die() { printf '\n\033[1;31m✘ %s\033[0m\n' "$*"; exit 1; }
-tf() { terraform -chdir=terraform/"$1" "${@:2}"; }
-
-login() {
-  aws sts get-caller-identity >/dev/null 2>&1 || aws sso login --sso-session portfolio
-  aws sts get-caller-identity --query Arn --output text >/dev/null || die "AWS sign-in failed"
-}
 
 # $1 = owner/repo  $2 = version  $3 = file  $4 = checksum file  $5 = name in ~/bin
 install_tool() {
@@ -50,16 +31,12 @@ install_tool() {
   mkdir -p "$HOME/bin" && cp "$d/$3" "$HOME/bin/$5" && rm -r "$d"
 }
 
-ro() { kubectl -n orbitwatch get rollout orbitwatch -o jsonpath="$1" 2>/dev/null; }
-
 # A PromQL query from inside the pod: the node firewall blocks the API server proxy on port 9090
 prom() {
   local q; q=$(python -c 'import sys,urllib.parse as u; print(u.quote(sys.argv[1], safe=""))' "$1")
   kubectl -n monitoring exec deploy/prometheus-server -c prometheus-server -- wget -qO- "http://localhost:9090/api/v1/query?query=$q" \
     | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; print(r[0]["value"][1] if r else "no data")'
 }
-
-sync_main() { git pull -q --rebase --autostash origin main || die "could not update main"; }
 
 commit_push() {  # $1 = file  $2 = message
   git commit -q -m "$2" ${COMMIT_TRAILER:+-m "$COMMIT_TRAILER"} -- "$1" || die "nothing to commit"
@@ -84,7 +61,8 @@ STEP_NAMES=("setWeight 20" "pause at 20%" "analysis at 20%" "setWeight 50" "paus
 # $1 = good|bad  $2 = pod hash before the push  $3 = push time (epoch)
 # Sets NEW_HASH, MIN_READY, CANARY_START and END. Returns 1 if it ended the wrong way.
 watch_rollout() {
-  local last="" phase idx hash stable abort updated ready line
+  local last="" phase idx hash stable abort updated ready line alb="" weight last_weight=""
+  alb_setup && alb=1; : > "$WEIGHTS"
   MIN_READY=999 CANARY_START=0 NEW_HASH="" END=0
   while [ $(( $(date +%s) - $3 )) -lt 1500 ]; do
     IFS='|' read -r phase idx hash stable abort updated ready < <(ro '{.status.phase}|{.status.currentStepIndex}|{.status.currentPodHash}|{.status.stableRS}|{.status.abort}|{.status.updatedReplicas}|{.status.readyReplicas}{"\n"}')
@@ -93,6 +71,10 @@ watch_rollout() {
     [ "${ready:-0}" -lt "$MIN_READY" ] && MIN_READY=${ready:-0}
     line="$phase | ${STEP_NAMES[${idx:-0}]} | new-version pods ${updated:-0} | ready pods ${ready:-0}"
     [ "$abort" = true ] && line="$phase | ABORTED | new-version pods ${updated:-0} | ready pods ${ready:-0}"
+    if [ -n "$alb" ]; then
+      weight=$(alb_canary_weight); line="$line | ALB stable $((100 - weight)) / canary $weight"
+      [ "$weight" != "$last_weight" ] && { echo "$(date +%s) $weight" >> "$WEIGHTS"; last_weight=$weight; }
+    fi
     [ "$line" != "$last" ] && { printf '%s  +%4ds  %s\n' "$(date +%T)" "$(( $(date +%s) - $3 ))" "$line"; last=$line; }
     END=$(date +%s)
     if [ "$abort" = true ]; then
@@ -109,9 +91,6 @@ watch_rollout() {
 show_analysis() {  # $1 = pod hash
   c "kubectl -n orbitwatch get analysisrun -l rollouts-pod-template-hash=$1 -o jsonpath='{range .items[*]}{.metadata.name}{\": \"}{.status.phase}{range .status.metricResults[*].measurements[*]}{\"  \"}{.value}{\" \"}{.phase}{end}{\"\\n\"}{end}'"
 }
-
-# The running pod's image digest, from the cluster rather than from the manifest
-running_digest() { kubectl -n orbitwatch get pod -l app=orbitwatch -o jsonpath='{.items[0].status.containerStatuses[0].imageID}' | grep -oE 'sha256:[0-9a-f]{64}'; }
 
 run() {
 case "$STEP" in
@@ -158,18 +137,13 @@ gitops)
     aws ecr describe-images --repository-name orbitwatch --image-ids imageTag="$TAG" >/dev/null || die "CI did not release an image: see the app-ci warnings"
   fi
   c "grep -n '^  tag:' $VALUES"
-  REPO_URL=$(tf platform output -raw ecr_repository_url) || die "no ECR URL"
   T0=$(date +%s)
-  printf '\n\033[1;36m$ sed "s#IMAGE_REPOSITORY_PLACEHOLDER#<ecr-url>#" deploy/argocd/orbitwatch-app.yaml | kubectl apply -f -\033[0m\n'
-  sed "s#IMAGE_REPOSITORY_PLACEHOLDER.*#$REPO_URL#" deploy/argocd/orbitwatch-app.yaml | kubectl apply -f - || die "could not apply the Application"
-  for _ in $(seq 1 120); do
-    S=$(kubectl -n argocd get application orbitwatch -o jsonpath='{.status.sync.status}/{.status.health.status}')
-    [ "$S" = Synced/Healthy ] && break; sleep 3
-  done
+  apply_app
+  wait_app orbitwatch 600
   c "kubectl -n argocd get application orbitwatch"
   c "kubectl argo rollouts get rollout orbitwatch -n orbitwatch"
   c "kubectl get nodes -L workload,karpenter.sh/capacity-type,node.kubernetes.io/instance-type"
-  [ "$S" = Synced/Healthy ] || die "Application is $S"
+  [ "$APP_STATE" = Synced/Healthy ] || die "Application is $APP_STATE"
   ok "Synced and Healthy in $(( $(date +%s) - T0 )) s"
   ;;
 
@@ -233,18 +207,7 @@ verify-signature)
   c "cosign verify $REPO_URL@$D --certificate-identity-regexp '$ID' --certificate-oidc-issuer $ISSUER 2>&1 | cut -c1-600" || die "the running image does not verify"
   ok "The running image was signed by this repository's app-ci workflow on main"
 
-  # The same image with its manifest re-indented: identical layers, different digest, no signature
-  aws ecr batch-get-image --repository-name orbitwatch --image-ids imageDigest="$D" --output json > "$TMP/image.json" || die "could not read the manifest"
-  MT=$(python - "$DOCKER_CONFIG" <<'PY'
-import json, sys
-d = sys.argv[1]
-image = json.load(open(d + "/image.json"))["images"][0]
-open(d + "/unsigned.json", "w", newline="\n").write(json.dumps(json.loads(image["imageManifest"]), indent=1))
-print(image["imageManifestMediaType"])
-PY
-)
-  U=$(aws ecr put-image --repository-name orbitwatch --image-tag "unsigned-test-$(date +%s)" --image-manifest-media-type "${MT%$'\r'}" \
-      --image-manifest "file://$DOCKER_CONFIG/unsigned.json" --query image.imageId.imageDigest --output text) || die "could not push the unsigned test image"
+  U=$(push_unsigned "$D" "$TMP" "unsigned-test-$(date +%s)") && [ -n "$U" ] || die "could not push the unsigned test image"
   c "cosign verify $REPO_URL@$U --certificate-identity-regexp '$ID' --certificate-oidc-issuer $ISSUER 2>&1 | cut -c1-600"; RC=$?
   aws ecr batch-delete-image --repository-name orbitwatch --image-ids imageDigest="$U" >/dev/null && echo "(unsigned test image deleted)"
   [ "$RC" != 0 ] || die "the unsigned image passed verification"
@@ -286,8 +249,4 @@ down)
 esac
 }
 
-# Hide account IDs and IPs on screen (screenshots) and in the log; teardown stays raw so its prompt shows.
-if [ "$STEP" = down ]; then run "$@"; exit $?; fi
-run "$@" 2>&1 | sed -u -E 's/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<acct>\2/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\/32/<your-ip>\/32/g' \
-  | tee >(sed -E 's/\x1b\[[0-9;]*m//g' > "$LOG")
-exit "${PIPESTATUS[0]}"
+main "$@"

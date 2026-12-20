@@ -10,6 +10,25 @@ echo "1/4 Removing the app"
 if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
   kubectl -n argocd delete application orbitwatch --ignore-not-found --wait=true --timeout=300s
 fi
+# Deleting the Ingress makes the load balancer controller remove the ALB and ExternalDNS remove
+# the DNS record. Both controllers must still be running for that, so wait here: an ALB left
+# behind keeps billing and blocks the VPC from deleting.
+APP_HOST=$(terraform -chdir=terraform/platform output -raw app_host 2>/dev/null || true)
+ZONE_ID=$(terraform -chdir=terraform/platform output -raw hosted_zone_id 2>/dev/null || true)
+if [ -n "$APP_HOST" ] && [ -n "$ZONE_ID" ]; then
+  for i in $(seq 1 61); do
+    albs=$(aws elbv2 describe-load-balancers --query "length(LoadBalancers[?starts_with(LoadBalancerName, 'k8s-orbitwat')])" --output text | tr -d '\r')
+    # ExternalDNS's records (A, AAAA, TXT); the certificate's CNAME belongs to Terraform
+    records=$(aws route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" \
+      --query "length(ResourceRecordSets[?contains(Name, '$APP_HOST') && Type != 'CNAME'])" --output text | tr -d '\r')
+    [ "$albs" = 0 ] && [ "$records" = 0 ] && break
+    [ "$i" = 61 ] && { echo "The ALB or its DNS record is still there after 10 minutes: check the controllers' logs"; exit 1; }
+    echo "   waiting for ${albs} ALB(s) and ${records} DNS record(s)..."; sleep 10
+  done
+fi
+if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
+  kubectl -n argocd delete application orbitwatch-policies --ignore-not-found --wait=true --timeout=120s
+fi
 if kubectl get crd rollouts.argoproj.io >/dev/null 2>&1; then
   kubectl -n orbitwatch delete rollouts.argoproj.io --all --ignore-not-found --wait=true --timeout=300s
 fi
