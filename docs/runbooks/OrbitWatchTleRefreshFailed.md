@@ -58,6 +58,16 @@ Usually nothing: one failed run is harmless. After fixing a cause on our side, r
 kubectl -n orbitwatch create job --from=cronjob/orbitwatch-tle-refresh "tle-manual-$(date +%s)"
 ```
 
+### Argo CD is stuck Degraded after the fix
+Argo CD calls the CronJob Degraded while its last run is a failed one, and a sync waits for Healthy before its PostSync
+refresh. So after a revert (game day 4), the sync doesn't finish until a run succeeds, and **no other release of the
+app can sync either**. Don't wait up to 2 hours for the schedule: run it once by hand, as above. In game day 4 the sync
+finished 103 s later.
+
+```bash
+kubectl -n argocd get application orbitwatch -o jsonpath='{.status.sync.status} {.status.health.status}{"\n"}'
+```
+
 ## Resolved when
 A later run succeeds: the next scheduled one, or one started by hand as above. The CronJob controller counts both. The
 reverse isn't true: a run started by hand that **fails** never fires this alert, so check its result yourself.

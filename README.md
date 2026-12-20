@@ -21,7 +21,7 @@ with written postmortems, ML model serving, and tested backup/restore.
 | 2. Secure delivery | Helm chart, Argo CD GitOps, Argo Rollouts canary with automatic rollback, image signing | ✅ Done |
 | 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ✅ Done |
 | 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods | ✅ Done |
-| 5. Game day | Injected failures, incident response, blameless postmortems with root cause | ⏳ Planned |
+| 5. Game day | Five injected failures with written hypotheses, measured TTD/TTM/TTR, blameless postmortems, an incident timeline built from evidence, and a security finding fixed | ✅ Done |
 | 6. ML serving | Orbit-anomaly model with MLflow versioning and model metrics | ⏳ Planned |
 | 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
 
@@ -242,6 +242,61 @@ good data, the 09:00 run succeeded, and the alert resolved by itself with no hum
 | [33-alert-resolved](docs/screenshots/33-alert-resolved.png) | The RESOLVED e-mail for that incident at 16:00:37 UTC (09:00 local). It cleared by itself when the 09:00 run succeeded, with no human action |
 | [34-teardown](docs/screenshots/34-teardown.png) | 136 resources destroyed in one run, and every phase 3 and phase 4 leftovers list empty |
 
+### Phase 5: game day (run 2026-12-20)
+First the real incident from phase 4 was closed: its [postmortem](docs/postmortems/2026-12-20-tle-refresh-timeout.md)
+and action items (90 s limit, a schedule off the hour, a log line that names the failed call) shipped through CI and the
+canary. Then five planned failures on the running platform, one at a time from steady state, each with its hypothesis
+written down first. Every fault went in through Git (or Terraform, for the Spot interruption) and out the same way,
+except the deliberate kubectl actions of scenario 5. The [game day page](docs/gameday/README.md) has the rules and
+hypotheses; each scenario has a [postmortem](docs/postmortems/README.md).
+
+| # | Fault | TTD | TTM | TTR | Fewest ready pods | Failed requests from outside | Hypothesis |
+|---|---|---|---|---|---|---|---|
+| [1](docs/postmortems/2026-12-20-gd1-slow-release.md) | Release 800 ms slower | **886 s** (target 600 s) | 1,051 s | 1,324 s | 4 of 4 | 0 of 10,233 | Partly wrong |
+| [2](docs/postmortems/2026-12-20-gd2-spot-interruption.md) | Spot interruption (AWS FIS) | 31 s | 70 s | 210 s | **2 of 4** | **10 of 3,107** (6 × 502, 4 no answer) | Wrong |
+| [3](docs/postmortems/2026-12-20-gd3-az-loss.md) | Loss of one Availability Zone | none needed | 82 s | about 26 min, by hand | 3 of 4 | 0 of 20,312 | Right for users, one surprise |
+| [4](docs/postmortems/2026-12-20-gd4-celestrak-unreachable.md) | CelesTrak unreachable | 592 s | 751 s | 1,132 s | 4 of 4 | 0 of 16,352 | Right, one surprise |
+| [5](docs/postmortems/2026-12-20-gd5-unauthorised-change.md) | Admin goes around the pipeline | 33 s | 248 s | 628 s | 3 of 4 | 0 of 9,752 | Right, with a finding |
+
+TTD, TTM and TTR count from the moment the fault took effect. What the misses were:
+
+- **GD1:** the page came 886 s after the slow canary started, not within 600 s. That target came from phase 4, on a cluster
+  with 10 minutes of history. With a full hour of good traffic, FastBurn can't fire sooner than about 10.6 minutes even
+  for a release that is slow on every request, and the canary passed the release twice because it only checks errors.
+- **GD2:** all four app pods were on the one Spot node that was interrupted. The disruption budget moves one pod at a
+  time, and two moves fit in the 2-minute warning. The other two were killed at shutdown: 2 of 4 pods ready, and 10
+  requests failed at the load balancer (CloudWatch: 10 5xx, all target connection errors). The app's own SLO didn't see
+  them.
+- **GD3:** users saw nothing, but a system node stayed at its 17-pod limit after the zone came back, and the only alert
+  (`info`) e-mails nobody. Three system pods were restarted by hand. Prometheus keeps its data in `emptyDir` and wasn't
+  in the lost zone; it would have lost all history if it had been.
+- **GD4:** the job failed in 10 s with `stage=celestrak`, and the alert e-mailed as designed. But Argo CD rated the CronJob
+  Degraded after its failed run, so the revert's sync didn't finish on its own. A run by hand cleared it; that is now in the
+  runbook.
+- **GD5:** both deploys were refused, `OrbitWatchPolicyDenied` fired in 33 s and the audit log named the role, IP and
+  action. But a shell in an app pod could read the admin key. The key was rotated without a restart, and a new policy,
+  `restrict-pod-exec`, now refuses `exec` in app pods except for a break-glass group. Re-tested: the admin is refused.
+
+| Check | Result |
+|---|---|
+| Platform | Plan 140 to add, 0 to change, 0 to destroy; applied in 17 min 12 s. The app was Synced and Healthy in 80 s |
+| Orbit data refresh | Runs at 17 minutes past every second hour; a failure logs the stage, host, seconds and exception in one line |
+| Incident timelines | `scripts/timeline.sh` merged Prometheus alert history, Alertmanager's log, Kubernetes events, Argo Rollouts, Karpenter and the job's logs: 53 to 325 rows per scenario, account ID masked |
+| CI | 38 app tests, 6 timeline tests, the alert-rule tests (with the new `OrbitWatchPolicyDenied`) and 33 Kyverno policy tests pass. Checkov: 0 failed. ShellCheck and actionlint clean |
+| FIS | One experiment, one instance, a 2-minute warning, about 20 cents. Its IAM role can only send interruptions to instances tagged `karpenter.sh/nodepool=apps`, and only FIS in this account can use it. The template is destroyed at teardown |
+
+| Evidence | Shows |
+|---|---|
+| [36-gd1-slow-release](docs/screenshots/36-gd1-slow-release.png) | The slow release, the page after 886 s, the revert and the times |
+| [37-gd2-spot-interruption](docs/screenshots/37-gd2-spot-interruption.png) | All four pods on one Spot node, the FIS warning, the replacement, and the failed requests |
+| [38-gd3-az-loss](docs/screenshots/38-gd3-az-loss.png) | us-east-1b drained, the app moved in 82 s with 0 of 20,312 failed, and `KubeletTooManyPods` still firing |
+| [39-gd4-dependency-outage](docs/screenshots/39-gd4-dependency-outage.png) | The block, the one-line failure log, the alert after 592 s, the app serving its cache, and the revert that didn't sync |
+| [40-gd5-kyverno-denied-alert](docs/screenshots/40-gd5-kyverno-denied-alert.png) | Both deploys refused, the alert after 33 s, and the shell that read the key |
+| [41-gd5-audit-log-query](docs/screenshots/41-gd5-audit-log-query.png) | CloudWatch Logs Insights over the EKS audit log: who, what, when, from where (masked) |
+| [42-timeline](docs/screenshots/42-timeline.png) | The timeline `scripts/timeline.sh` built for scenario 5 |
+
+The screenshots are taken from the runner's logs and timelines.
+
 ## SLOs and alerts
 
 | SLO | Target over 30 days | Error budget | Measured as |
@@ -258,6 +313,11 @@ SLO is at stake: a short blip doesn't page anyone, and a slow leak still gets no
 | FastBurn, page | 14.4x | 1 h and 5 min | 14.4 × 1 h / 720 h = 2% | more than 14.4% of requests slow |
 | MediumBurn, page | 6x | 6 h and 30 min | 6 × 6 h / 720 h = 5% | more than 6% slow |
 | SlowBurn, ticket | 1x | 3 d and 6 h | 1 × 72 h / 720 h = 10% | more than 1% slow |
+
+**How soon they can fire.** With a full window of good traffic before a fault, FastBurn needs 14.4% of an hour's requests
+to be bad, so even a fault that hits every request pages after about 8.6 minutes plus its 2-minute `for`: about 10.6
+minutes. A canary that ramps up adds more; [game day 1](docs/postmortems/2026-12-20-gd1-slow-release.md) measured 886 s.
+On a cluster with little history it fires sooner, which is why phase 4 measured 523 s.
 
 These are the values recommended in the Google SRE workbook. Both windows must be over the limit: the long one shows
 that it matters, the short one that it is still happening, so the alert clears soon after the fix. The rules are written
@@ -283,6 +343,7 @@ escalate. A page repeats every hour; a ticket waits for working hours and is hel
 | Availability [FastBurn](docs/runbooks/OrbitWatchAvailabilityFastBurn.md), [MediumBurn](docs/runbooks/OrbitWatchAvailabilityMediumBurn.md) | Availability [SlowBurn](docs/runbooks/OrbitWatchAvailabilitySlowBurn.md) |
 | Latency [FastBurn](docs/runbooks/OrbitWatchLatencyFastBurn.md), [MediumBurn](docs/runbooks/OrbitWatchLatencyMediumBurn.md) | Latency [SlowBurn](docs/runbooks/OrbitWatchLatencySlowBurn.md) |
 | [OrbitWatchDown](docs/runbooks/OrbitWatchDown.md) | [CatalogStale](docs/runbooks/OrbitWatchCatalogStale.md), [TleRefreshFailed](docs/runbooks/OrbitWatchTleRefreshFailed.md) |
+| | Security: [PolicyDenied](docs/runbooks/OrbitWatchPolicyDenied.md), then [OrbitWatchSecurityEvent](docs/runbooks/OrbitWatchSecurityEvent.md) with the [audit log queries](docs/runbooks/security-audit-queries.md) |
 
 ## Run it
 
@@ -305,7 +366,7 @@ new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Ar
 `scripts/p3.sh` lists the release, secret rotation, policy and network tests; `scripts/p4.sh` lists the monitoring steps
 (catalog cache, metrics and logs, alert test, UIs).
 
-Teardown: `bash scripts/p4.sh down`. It removes the app first, so the controllers delete the load balancer and DNS
+Teardown: `bash scripts/p5.sh down`. It stops any running FIS experiment, then does what `p4.sh down` does: it removes the app first, so the controllers delete the load balancer and DNS
 records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
 
 ## Issues hit and fixes
@@ -337,8 +398,16 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | The canary promoted a release that was 800 ms slower | Its analysis checks only the share of failed requests | By design for this test; the latency SLO caught it. A latency check in the analysis would stop such a release earlier |
 | The 07:00 orbit data refresh failed on 2026-12-20 and two alerts fired | `ReadTimeout`: most likely CelesTrak didn't answer within the job's 30 s limit. An earlier run that night had already taken 29 s. The job makes one attempt only, because repeated downloads get an address blocked. No user impact: all pods kept serving the 05:00 data | Recovered by itself when the 09:00 run succeeded. **Changed in phase 5:** 90 s limit, runs at 17 minutes past instead of on the hour, and the log names the call that failed. See the [postmortem](docs/postmortems/2026-12-20-tle-refresh-timeout.md) |
 
+| `restrict-pod-exec` was enforced but never Ready, and Argo CD showed the policies as Degraded | With background scanning on, Kyverno's reports controller wanted `get` on `pods/exec`, which is the right to open a shell | Turned background scanning off for this policy: a shell is a request, not a stored object, so there is nothing to scan. Ready in seconds |
+| An admin could open a shell in an app pod and read the admin key (game day 5) | No rule stood between cluster admin and `exec` | Rotated the key, then added `restrict-pod-exec`: no `exec` or `attach` in app pods except for the `orbitwatch-break-glass` group. Re-tested. See the [postmortem](docs/postmortems/2026-12-20-gd5-unauthorised-change.md) |
+| A revert didn't finish syncing in game day 4 | Argo CD calls a CronJob Degraded while its last run is failed, and a sync waits for Healthy before its PostSync hook | A run by hand fixes it; in the runbook and the runner now. A custom health check is still open. See the [postmortem](docs/postmortems/2026-12-20-gd4-celestrak-unreachable.md) |
+| The Spot interruption lost 10 requests and left 2 of 4 pods ready (game day 2) | All four app pods were on one node; the zone spread is only a preference | Open: a required spread across nodes, to be proven by running game day 2 again. See the [postmortem](docs/postmortems/2026-12-20-gd2-spot-interruption.md) |
+| The game day runner first printed 0 load balancer 5xx for game day 2 | CloudWatch had not yet published that minute | It waits for a later data point now; the real count was 10 |
+| `scripts/timeline.sh` stopped on some Kubernetes events | Events about a whole cluster have no object name | Read them without one; a test covers it |
+| ShellCheck flagged `cmd \| grep -q` under `pipefail` 9 times (SC2337) | `grep -q` exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a match into a failure | Used `grep -q ... <<< "$(cmd)"` |
+
 ## Cost
 
 About $9–13 per day while the cluster is up: EKS control plane ($0.10/h), NAT gateway, load balancer, Spot app nodes and
 three t3.medium system nodes. The third node came with monitoring in phase 4 and adds about $1 per day. Torn down between
-sessions.
+sessions. The phase 5 FIS experiment cost about 20 cents ($0.10 per action-minute); an idle template costs nothing.

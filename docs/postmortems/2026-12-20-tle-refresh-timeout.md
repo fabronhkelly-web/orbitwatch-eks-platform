@@ -91,8 +91,8 @@ running close to that limit. Not proven, because of the missing log fields. The 
 | Log the failed call, host, seconds and exception class in one JSON line, with tests | detect | Fabron Kelly | done | [142a361](https://github.com/fabronhkelly-web/orbitwatch-eks-platform/commit/142a361b8cd06f790c107cb2ca37c73ecd775710) |
 | Log how long each successful download took (`upstream_seconds`) | detect | Fabron Kelly | done | [142a361](https://github.com/fabronhkelly-web/orbitwatch-eks-platform/commit/142a361b8cd06f790c107cb2ca37c73ecd775710) |
 | Add `ReadTimeout` to the runbook. Also corrected there: a successful run by hand does clear the alert | mitigate | Fabron Kelly | done | [335bf2f](https://github.com/fabronhkelly-web/orbitwatch-eks-platform/commit/335bf2f2377664200b3f1f7940359f91e2af80ee) |
-| Prove the new log line and the alert with CelesTrak unreachable | detect | Fabron Kelly | open: game day 4 | [plan](../gameday/README.md) |
-| One alert per failed refresh: silence `KubeJobFailed` for this job | detect | Fabron Kelly | open | |
+| Prove the new log line and the alert with CelesTrak unreachable | detect | Fabron Kelly | done: game day 4, `stage=celestrak` after 10.1 s, alert e-mailed | [GD4](2026-12-20-gd4-celestrak-unreachable.md) |
+| One alert per failed refresh: silence `KubeJobFailed` for this job | detect | Fabron Kelly | open: it e-mailed twice more in game day 4 | [GD4](2026-12-20-gd4-celestrak-unreachable.md) |
 
 "Done" means merged and tested in CI. The cluster was already torn down, so the first real run follows with the next
 rebuild.
