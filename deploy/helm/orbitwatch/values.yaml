@@ -13,7 +13,7 @@ resources:
 
 env:
   # Fault injection: "0.3" makes the app return HTTP 500 for ~30% of API requests
-  FAULT_ERROR_RATE: "0"
+  FAULT_ERROR_RATE: "0.3"
 
 # The real host and certificate ARN (it contains the account ID) are passed to the Argo CD
 # Application as Helm parameters, like the image repository (scripts/lib.sh apply_app).
