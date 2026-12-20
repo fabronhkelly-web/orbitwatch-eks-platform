@@ -30,10 +30,11 @@ s=[a["state"] for a in json.load(sys.stdin)["data"]["alerts"] if a["labels"]["al
 print("firing" if "firing" in s else s[0] if s else "inactive")' "$1" 2>/dev/null | tr -d '\r'
 }
 
-# Alertmanager's log line for a delivered e-mail about $ALERT. $1 = active|resolved  $2 = since (RFC 3339)
+# Alertmanager's log line for a delivered e-mail about $ALERT. $1 = since (RFC 3339). The line
+# doesn't say if it was about firing or resolved, so ask only for the time that matters
 sns_sent() {
-  kubectl -n monitoring logs alertmanager-kps-alertmanager-0 -c alertmanager --since-time="$2" 2>/dev/null \
-    | grep 'Notify success' | grep -E "$ALERT\[[0-9a-f]+\]\[$1\]" | head -1
+  kubectl -n monitoring logs alertmanager-kps-alertmanager-0 -c alertmanager --since-time="$1" 2>/dev/null \
+    | grep 'Notify success' | grep -F "alerts=\"$ALERT: " | head -1
 }
 
 confirmed_subscription() {
@@ -192,22 +193,23 @@ alert-test)
       PENDING=$(date +%s); stamp "$ALERT pending, 1 h burn rate $(prom 'round(orbitwatch:slo_errors:ratio_rate1h{slo="latency"} / on (slo) orbitwatch:slo_budget:ratio, 0.1)')x"
     fi
     if [ -z "$FIRING" ] && [ "$S" = firing ]; then FIRING=$(date +%s); stamp "$ALERT FIRING"; fi
-    if [ -n "$FIRING" ] && [ -n "$(sns_sent active "$SINCE")" ]; then MAILED=$(date +%s); stamp "Alertmanager published the alert to SNS"; break; fi
+    if [ -n "$FIRING" ] && [ -n "$(sns_sent "$SINCE")" ]; then MAILED=$(date +%s); stamp "Alertmanager published the alert to SNS"; break; fi
+    [ -n "$FIRING" ] && [ $(( $(date +%s) - FIRING )) -gt 300 ] && break # don't leave the fault on
     sleep 5
   done
-  [ -n "$MAILED" ] || die "no alert was sent within 45 minutes"
-  sns_sent active "$SINCE" | cut -c1-400
+  [ -n "$MAILED" ] || die "no alert was sent: see the Alertmanager log"
+  sns_sent "$SINCE" | cut -c1-400
   echo; echo "On call: the runbook says roll back through Git, then skip the canary steps"
-  TR=$(date +%s) RSINCE=$(date -u +%FT%TZ) BADHASH=$(ro '{.status.currentPodHash}')
+  TR=$(date +%s) BADHASH=$(ro '{.status.currentPodHash}')
   revert_fault; stamp "revert pushed"
   for _ in $(seq 1 100); do [ "$(ro '{.status.currentPodHash}')" != "$BADHASH" ] && break; sleep 3; done
   c "kubectl argo rollouts promote orbitwatch -n orbitwatch --full"
-  FIXED="" CLEARED="" RMAIL=""
+  FIXED="" CLEARED="" RSINCE="" RMAIL=""
   while [ $(( $(date +%s) - TR )) -lt 2400 ]; do
     IFS='|' read -r P CUR STABLE < <(ro '{.status.phase}|{.status.currentPodHash}|{.status.stableRS}{"\n"}')
     if [ -z "$FIXED" ] && [ "$P" = Healthy ] && [ "$STABLE" = "$CUR" ] && [ "$STABLE" != "$BADHASH" ]; then FIXED=$(date +%s); stamp "the good version has 100% of the traffic"; fi
-    if [ -z "$CLEARED" ] && [ "$(alert_state $ALERT)" = inactive ]; then CLEARED=$(date +%s); stamp "$ALERT resolved"; fi
-    if [ -n "$FIXED" ] && [ -n "$CLEARED" ] && [ -n "$(sns_sent resolved "$RSINCE")" ]; then RMAIL=$(date +%s); stamp "Alertmanager published the resolved notice to SNS"; break; fi
+    if [ -z "$CLEARED" ] && [ "$(alert_state $ALERT)" = inactive ]; then CLEARED=$(date +%s) RSINCE=$(date -u -d "-15 seconds" +%FT%TZ); stamp "$ALERT resolved"; fi
+    if [ -n "$FIXED" ] && [ -n "$CLEARED" ] && [ -n "$(sns_sent "$RSINCE")" ]; then RMAIL=$(date +%s); stamp "Alertmanager published the resolved notice to SNS"; break; fi
     sleep 5
   done
   [ -n "$RMAIL" ] || die "the alert did not resolve within 40 minutes"
