@@ -127,7 +127,17 @@ bad = sum(n for code, n in codes.items() if code != "200")
 print(f"Requests from outside:  {len(rows)}, not 200: {bad}  {dict(codes)}")
 PY
   bash scripts/timeline.sh "$(date -u -d "@$((T0 - 60))" +%FT%TZ)" "$(date -u -d "@$END" +%FT%TZ)" "$STEP" || echo "No timeline: run scripts/timeline.sh by hand within the hour"
-  echo; echo "Waiting 2 minutes: CloudWatch is that far behind"; sleep 120
+  # CloudWatch publishes minutes late, and a missing minute looks like "no errors". Wait for a
+  # data point from after the end, and say so if it never comes
+  echo; echo "Waiting for CloudWatch to publish the whole period..."
+  local after; after=$(( (END / 60 + 1) * 60 ))
+  for _ in $(seq 1 60); do
+    [[ "$(aws cloudwatch get-metric-statistics --namespace AWS/ApplicationELB --metric-name RequestCount --statistics Sum --period 60 \
+      --dimensions "Name=LoadBalancer,Value=${ALB#*loadbalancer/}" --start-time "$(date -u -d "@$after" +%FT%TZ)" \
+      --end-time "$(date -u -d "@$((after + 600))" +%FT%TZ)" --query 'length(Datapoints)' --output text | tr -d '\r')" =~ ^[1-9] ]] && { after=""; break; }
+    sleep 10
+  done
+  [ -z "$after" ] || echo "INCOMPLETE: CloudWatch is still behind, so the next line may be too low. The requests from outside are the safer number"
   echo "5xx at the load balancer (CloudWatch): its own $(alb_5xx HTTPCode_ELB_5XX_Count), from the app $(alb_5xx HTTPCode_Target_5XX_Count)"
 }
 

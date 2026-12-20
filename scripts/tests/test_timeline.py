@@ -80,6 +80,7 @@ class Timeline(unittest.TestCase):
                 event("Pod", "Pulled", "routine", "2026-12-20T14:01:00Z"),
                 event("Pod", "Unhealthy", "probe | failed", "2026-12-20T14:02:00Z", type="Warning", count=3,
                       lastTimestamp="2026-12-20T14:03:00Z"),
+                {**event("Pod", "Odd", "no object name", "2026-12-20T14:04:00Z", type="Warning"), "involvedObject": {}},
                 event("Pod", "Killing", "too early", "2026-12-20T13:00:00Z")]}),
             "rollouts.log": '2026-12-20T14:01:01Z time="2026-12-20T14:01:01Z" level=info msg="Step 1 completed" '
                             'event_reason=RolloutStepCompleted\n',
@@ -88,6 +89,7 @@ class Timeline(unittest.TestCase):
                              '2026-12-20T14:05:01Z {"level":"DEBUG","message":"hidden"}\n'})
         self.assertEqual(out.count("Step 1 completed"), 1)
         self.assertIn("WARNING Unhealthy: orbitwatch/Pod/x: probe \\| failed (x3 until 14:03:00)", out)
+        self.assertIn("WARNING Odd: ?/?: no object name", out)
         self.assertIn("NodeClaim=apps-abc, messageKind=spot_interrupted", out)
         for hidden in ("routine", "too early", "hidden"):
             self.assertNotIn(hidden, out)

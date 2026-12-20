@@ -21,9 +21,9 @@ RAW=$(mktemp -d) || die "no temporary directory"
 trap 'rm -rf "${RAW:?}"' EXIT # unmasked data
 
 # $1 = file, rest = command. Only a complete answer gets its final name; the table lists the
-# sources that are missing
+# sources that are missing. An empty answer is an answer: nothing happened there
 collect() {
-  if "${@:2}" > "$RAW/$1.part" 2>/dev/null && [ -s "$RAW/$1.part" ]; then
+  if "${@:2}" > "$RAW/$1.part" 2>/dev/null; then
     mv "$RAW/$1.part" "$RAW/$1"; echo "  collected $1"
   else echo "  NOT AVAILABLE: $1"; fi
 }

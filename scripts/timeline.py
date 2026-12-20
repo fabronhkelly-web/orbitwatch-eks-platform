@@ -103,10 +103,11 @@ def alertmanager(text: str, *_):
 
 def events(text: str, *_):
     for e in json.loads(text)["items"]:
-        obj, reason = e["involvedObject"], e.get("reason") or ""
+        obj, reason = e.get("involvedObject") or {}, e.get("reason") or ""
+        kind, name = obj.get("kind") or "?", obj.get("name") or "?"  # some controllers leave them out
         namespace, warning = obj.get("namespace", ""), e.get("type") == "Warning"
         interesting = (warning or (namespace == "orbitwatch" and reason not in ROUTINE)
-                       or obj["kind"] in ("Node", "NodeClaim") or reason in OTHER_NAMESPACES)
+                       or kind in ("Node", "NodeClaim") or reason in OTHER_NAMESPACES)
         if not interesting:
             continue
         first = e.get("firstTimestamp") or e.get("eventTime") or e["metadata"]["creationTimestamp"]
@@ -115,7 +116,7 @@ def events(text: str, *_):
         count = series.get("count") or e.get("count") or 1
         more = f" (x{count} until {utc(epoch(last))})" if count > 1 else ""
         place = f"{namespace}/" if namespace else ""
-        text_ = f"{'WARNING ' if warning else ''}{reason}: {place}{obj['kind']}/{obj['name']}: {e.get('message')}{more}"
+        text_ = f"{'WARNING ' if warning else ''}{reason}: {place}{kind}/{name}: {e.get('message')}{more}"
         yield epoch(first), text_
 
 
