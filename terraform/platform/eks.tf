@@ -29,8 +29,10 @@ module "eks" {
     kube-proxy = {}
     vpc-cni = {
       before_compute = true
+      # Without this, NetworkPolicy objects are accepted but nothing enforces them
+      configuration_values = jsonencode({ enableNetworkPolicy = "true" })
     }
-    # Pod Identity: how Karpenter (and later the LB controller, External Secrets)
+    # Pod Identity: how Karpenter, the LB controller, External Secrets etc.
     # get AWS permissions, one IAM role per service account.
     eks-pod-identity-agent = {
       before_compute = true

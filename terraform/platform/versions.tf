@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.10" # S3 native state locking (use_lockfile)
+  required_version = ">= 1.11" # write-only arguments (secrets.tf) and S3 native state locking
 
   required_providers {
     aws = {
@@ -9,6 +9,10 @@ terraform {
     helm = {
       source  = "hashicorp/helm"
       version = "~> 2.17"
+    }
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.7" # ephemeral random_password
     }
   }
 

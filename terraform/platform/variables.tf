@@ -10,6 +10,11 @@ variable "name" {
   default     = "orbitwatch"
 }
 
+variable "domain_name" {
+  description = "Domain registered in Route 53, e.g. example.com. Its public hosted zone must exist; the app gets app.<domain_name>."
+  type        = string
+}
+
 variable "kubernetes_version" {
   description = "EKS Kubernetes version. Check it is supported by your karpenter_version (karpenter.sh/docs/upgrading/compatibility)."
   type        = string
@@ -66,4 +71,28 @@ variable "prometheus_chart_version" {
   description = "prometheus-community/prometheus chart version (31.3.1 = Prometheus v3.17.0)."
   type        = string
   default     = "31.3.1"
+}
+
+variable "lb_controller_chart_version" {
+  description = "eks/aws-load-balancer-controller chart version (3.8.0 = controller v3.8.0)."
+  type        = string
+  default     = "3.8.0"
+}
+
+variable "external_dns_chart_version" {
+  description = "external-dns/external-dns chart version (1.24.0 = ExternalDNS 0.24.0)."
+  type        = string
+  default     = "1.24.0"
+}
+
+variable "external_secrets_chart_version" {
+  description = "external-secrets/external-secrets chart version (3.0.0 = External Secrets Operator v3.0.0)."
+  type        = string
+  default     = "3.0.0"
+}
+
+variable "kyverno_chart_version" {
+  description = "kyverno/kyverno chart version (3.10.0 = Kyverno v1.20.0, which only runs policies.kyverno.io policies)."
+  type        = string
+  default     = "3.10.0"
 }

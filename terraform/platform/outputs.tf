@@ -22,3 +22,20 @@ output "karpenter_node_role" {
 output "kubernetes_version" {
   value = module.eks.cluster_version
 }
+
+output "app_host" {
+  value = local.app_host
+}
+
+output "hosted_zone_id" {
+  value = data.aws_route53_zone.main.zone_id
+}
+
+# From the validation resource, so the ARN is only available once the certificate is issued
+output "certificate_arn" {
+  value = aws_acm_certificate_validation.app.certificate_arn
+}
+
+output "admin_key_secret" {
+  value = aws_secretsmanager_secret.admin_key.name
+}

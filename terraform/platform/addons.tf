@@ -56,6 +56,9 @@ resource "helm_release" "argo_rollouts" {
       replicas     = 1
       nodeSelector = local.system_nodes
       resources    = { requests = { cpu = "50m", memory = "96Mi" }, limits = { memory = "256Mi" } }
+      # Ask AWS whether ALB weights and targets are live before moving on (edge.tf)
+      extraArgs = ["--aws-verify-target-group"]
+      extraEnv  = [{ name = "AWS_REGION", value = var.region }]
     }
     # No login on this dashboard: read-only, ClusterIP only, reached by port-forward
     dashboard = {
@@ -66,7 +69,7 @@ resource "helm_release" "argo_rollouts" {
     }
   })]
 
-  depends_on = [module.eks]
+  depends_on = [module.eks, module.argo_rollouts_pod_identity]
 }
 
 resource "helm_release" "prometheus" {
