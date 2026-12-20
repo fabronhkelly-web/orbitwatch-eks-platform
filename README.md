@@ -228,7 +228,8 @@ Two things to know when reading these numbers:
   fault, so the 1-hour window filled quickly. With a full hour of history the same fault takes a few minutes longer to page.
 
 The next morning the alerts caught a real problem: the 07:00 orbit data refresh timed out. The app kept serving the last
-good data (see [Issues](#issues-hit-and-fixes)).
+good data, the 09:00 run succeeded, and the alert resolved by itself with no human action. The cause is still open (see
+[Issues](#issues-hit-and-fixes)).
 
 | Evidence | Shows |
 |---|---|
@@ -237,8 +238,8 @@ good data (see [Issues](#issues-hit-and-fixes)).
 | [29-grafana-slo-dashboard](docs/screenshots/29-grafana-slo-dashboard.png) | Burn rates and error budgets. The latency budget is the skewed value explained above |
 | [30-loki-logs](docs/screenshots/30-loki-logs.png) | The app's JSON logs in Grafana |
 | [31-alert-firing](docs/screenshots/31-alert-firing.png) | Alerts firing for the real 07:00 refresh failure, not for the alert test |
-| 32-alert-email | The e-mail for a firing alert (to be added) |
-| 33-alert-resolved | The e-mail when it resolved (to be added) |
+| [32-alert-email](docs/screenshots/32-alert-email.png) | The same real incident, not the alert test: the FIRING e-mail for `OrbitWatchTleRefreshFailed`, started 14:10:07 UTC (07:10 local), with its runbook link |
+| [33-alert-resolved](docs/screenshots/33-alert-resolved.png) | The RESOLVED e-mail for that incident at 16:00:37 UTC (09:00 local). It cleared by itself when the 09:00 run succeeded, with no human action |
 | 34-teardown | The final destroy and empty leftovers lists (to be added) |
 
 ## SLOs and alerts
@@ -334,7 +335,7 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | The `loki` chart from Grafana's repository was no longer the open-source one | That chart is now for Grafana Enterprise Logs | Switched to the `grafana-community/loki` chart, pinned by version |
 | The alert test reported "no alert was sent" and left the slow release live about 35 minutes too long | The alert had been delivered on time. The script looked for a log wording that Alertmanager 0.35 doesn't use | It now matches the real log line, gives up 5 minutes after the alert fires, and always reverts the fault |
 | The canary promoted a release that was 800 ms slower | Its analysis checks only the share of failed requests | By design for this test; the latency SLO caught it. A latency check in the analysis would stop such a release earlier |
-| The 07:00 orbit data refresh failed on 2026-12-20 and two alerts fired | `ReadTimeout`: most likely CelesTrak didn't answer within the job's 30 s limit. An earlier run that night had already taken 29 s. The job makes one attempt only, because repeated downloads get an address blocked. No user impact: all pods kept serving the 05:00 data | **Open, Phase 5 postmortem** |
+| The 07:00 orbit data refresh failed on 2026-12-20 and two alerts fired | `ReadTimeout`: most likely CelesTrak didn't answer within the job's 30 s limit. An earlier run that night had already taken 29 s. The job makes one attempt only, because repeated downloads get an address blocked. No user impact: all pods kept serving the 05:00 data | Recovered by itself when the 09:00 run succeeded. The cause is not fixed: **open, Phase 5 postmortem** |
 
 ## Cost
 
