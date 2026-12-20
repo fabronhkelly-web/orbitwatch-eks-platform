@@ -1,6 +1,7 @@
 """Unit tests. They use the bundled synthetic TLEs and never touch the network."""
 
 import os
+import time
 
 os.environ["TLE_URL"] = ""  # no download: load data/sample.tle
 
@@ -90,3 +91,60 @@ def test_position_at_explicit_time():
     a = catalog.position(90001, when)
     b = catalog.position(90001, when)
     assert a == b  # deterministic for a fixed time
+
+
+@pytest.fixture
+def key_file(tmp_path, monkeypatch):
+    path = tmp_path / "admin-key"
+    path.write_text("first-key\n")
+    monkeypatch.setenv("ADMIN_KEY_FILE", str(path))
+    return path
+
+
+def refresh_status(client, key=None):
+    return client.post("/admin/refresh", headers={"X-API-Key": key} if key else {}).status_code
+
+
+def test_admin_refresh_with_the_right_key(client, key_file, monkeypatch):
+    calls = []
+    monkeypatch.setattr(catalog, "refresh", lambda: calls.append(1) or True)
+    monkeypatch.setattr(catalog, "last_refresh", 0.0)
+    reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
+    assert reply.status_code == 200
+    assert reply.json()["refreshed"] is True
+    assert calls == [1]
+
+
+def test_admin_refresh_downloads_at_most_once_a_minute(client, key_file, monkeypatch):
+    monkeypatch.setattr(catalog, "refresh", lambda: pytest.fail("downloaded again"))
+    monkeypatch.setattr(catalog, "last_refresh", time.time())
+    reply = client.post("/admin/refresh", headers={"X-API-Key": "first-key"})
+    assert reply.status_code == 200
+    assert reply.json()["refreshed"] is False
+
+
+def test_admin_refresh_refuses_a_wrong_or_missing_key(client, key_file):
+    assert refresh_status(client, "wrong") == 401
+    assert refresh_status(client) == 401
+
+
+def test_admin_key_rotates_without_a_restart(client, key_file):
+    assert refresh_status(client, "first-key") == 200
+    key_file.write_text("second-key")
+    assert refresh_status(client, "first-key") == 401
+    assert refresh_status(client, "second-key") == 200
+
+
+def test_admin_refresh_is_503_without_a_key_file(client, key_file):
+    key_file.write_text("")
+    assert refresh_status(client, "first-key") == 503  # empty file: nobody gets in
+    key_file.unlink()
+    assert refresh_status(client, "first-key") == 503
+
+
+def test_admin_key_is_never_logged(client, key_file, caplog):
+    caplog.set_level("DEBUG")
+    refresh_status(client, "first-key")
+    refresh_status(client, "guessed-key")
+    assert "first-key" not in caplog.text
+    assert "guessed-key" not in caplog.text

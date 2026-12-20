@@ -7,6 +7,7 @@ Endpoints
   GET /satellites                   catalog list
   GET /satellites/{id}/position     where a satellite is now (or at ?at=ISO-8601)
   GET /conjunctions                 pairs that come within ?threshold_km in the next ?hours
+  POST /admin/refresh               reload the catalog now (needs the X-API-Key header)
 
 Fault injection (off by default) for the canary and game-day phases:
   FAULT_ERROR_RATE=0.3   return HTTP 500 for ~30% of API requests
@@ -16,14 +17,16 @@ Fault injection (off by default) for the canary and game-day phases:
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import os
 import random
 import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 
@@ -34,6 +37,8 @@ logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"),
                     format='{"time":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":"%(message)s"}')
 
 VERSION = os.environ.get("APP_VERSION", "dev")
+DEFAULT_ADMIN_KEY_FILE = "/var/run/secrets/orbitwatch/admin-key"
+ADMIN_REFRESH_MIN_SECONDS = 60  # CelesTrak blocks clients that download too often
 
 REQUESTS = Counter("orbitwatch_http_requests_total", "HTTP requests", ["method", "route", "status"])
 LATENCY = Histogram("orbitwatch_http_request_duration_seconds", "Request latency", ["route"],
@@ -132,3 +137,23 @@ def conjunctions(threshold_km: float = Query(50.0, gt=0, le=1000),
     found = catalog.conjunctions(threshold_km, hours, step_seconds)
     CONJUNCTIONS.inc(len(found))
     return {"threshold_km": threshold_km, "hours": hours, "count": len(found), "conjunctions": found}
+
+
+def require_admin_key(x_api_key: str | None = Header(default=None)) -> None:
+    """Compare X-API-Key with the mounted secret. The file is read on every request, so a
+    rotated key works without a restart. The key itself is never logged."""
+    try:
+        expected = Path(os.environ.get("ADMIN_KEY_FILE", DEFAULT_ADMIN_KEY_FILE)).read_bytes().strip()
+    except OSError:
+        expected = b""
+    if not expected:  # missing or empty: refuse everyone
+        raise HTTPException(503, "admin key not available")
+    if not hmac.compare_digest((x_api_key or "").encode(), expected):
+        raise HTTPException(401, "missing or wrong X-API-Key")
+
+
+@app.post("/admin/refresh", dependencies=[Depends(require_admin_key)])
+def admin_refresh():
+    recent = time.time() - catalog.last_refresh < ADMIN_REFRESH_MIN_SECONDS
+    refreshed = False if recent else catalog.refresh()
+    return {"refreshed": refreshed, "satellites": catalog.size, "source": catalog.source}
