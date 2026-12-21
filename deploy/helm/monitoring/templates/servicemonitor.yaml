@@ -31,3 +31,22 @@ spec:
     - port: metrics-port
       interval: 15s # an alert within 2 minutes of the refusal
       scrapeTimeout: 10s
+---
+# The model scorer (deploy/helm/orbitwatch-anomaly): job="orbitwatch-anomaly". The pod hash
+# label is what the model canary's analysis compares, as for the API.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: orbitwatch-anomaly
+  namespace: {{ .Release.Namespace }}
+spec:
+  namespaceSelector: { matchNames: [{{ .Values.app.namespace }}] }
+  selector:
+    matchLabels: { app: orbitwatch-anomaly, metrics: "true" }
+  jobLabel: app
+  podTargetLabels: [rollouts-pod-template-hash]
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 10s # /metrics computes the drift PSI: a few ms, but not nothing

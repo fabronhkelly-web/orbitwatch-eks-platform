@@ -30,3 +30,18 @@ burnAlerts:
   - { name: SlowBurn, long: 3d, short: 6h, factor: "1", for: 15m, severity: warning, spent: "10% of the 30-day error budget in 3 days" }
 
 catalogMaxAgeSeconds: 21600 # 6 hours = three missed refreshes
+
+# The model scorer (deploy/helm/orbitwatch-anomaly, templates/model-rules.yaml). Reasons in
+# docs/model-card.md and the runbooks.
+model:
+  # Its latency SLO: 99% of scoring requests under 200 ms. Measured p99 is ~18 ms for one object,
+  # so 200 ms leaves room for a slow node without hiding a model 10x slower than the last one.
+  latencyThresholdSeconds: "0.2" # must be a bucket of the scorer's histogram
+  latencyBudget: "0.01"
+  # PSI over 0.25 is the usual "the population has shifted" line (0.1-0.25 "watch it"). Only
+  # with at least 300 distinct objects in the 15-minute window: fewer, and PSI is mostly noise.
+  psiThreshold: "0.25"
+  psiMinObjects: 300
+  # The threshold flags 1% of the training sample. 5 points more than that, for 10 minutes, is
+  # not a few real manoeuvres: the model or the data is wrong (the shuffled-columns model: 13%).
+  flaggedShareMaxExcess: "0.05"

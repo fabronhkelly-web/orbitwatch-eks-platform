@@ -1,0 +1,122 @@
+{{- $ns := .Values.app.namespace }}
+{{- $m := .Values.model }}
+{{- $labels := printf "service: orbitwatch-anomaly, namespace: %s" $ns }}
+{{- $scoring := "route=~\"/score|/satellites/.+/anomaly\"" }}
+# Alerts for the anomaly model and its scorer. Each one has a runbook in docs/runbooks.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orbitwatch-model
+  namespace: {{ .Release.Namespace }}
+spec:
+  groups:
+    - name: orbitwatch-model-recording
+      rules:
+        {{- range $w := list "5m" "30m" "1h" "6h" }}
+        # Share of scoring requests slower than the SLO threshold, or failed
+        - record: orbitwatch_anomaly:slo_errors:ratio_rate{{ $w }}
+          labels: { slo: latency }
+          expr: |
+            1 - (
+              sum(rate(orbitwatch_anomaly_request_duration_seconds_bucket{namespace="{{ $ns }}",{{ $scoring }},le="{{ $m.latencyThresholdSeconds }}"}[{{ $w }}]))
+              /
+              sum(rate(orbitwatch_anomaly_request_duration_seconds_count{namespace="{{ $ns }}",{{ $scoring }}}[{{ $w }}]))
+            )
+        {{- end }}
+        # What each model version flags, on live traffic
+        - record: orbitwatch_anomaly:flagged_share:ratio_rate15m
+          expr: |
+            sum by (model_version) (rate(orbitwatch_anomaly_flagged_total{namespace="{{ $ns }}"}[15m]))
+            /
+            sum by (model_version) (rate(orbitwatch_anomaly_scored_total{namespace="{{ $ns }}"}[15m]))
+
+    - name: orbitwatch-model-alerts
+      rules:
+        # No scorer answers, or none has a verified model. Only once the Service exists: before
+        # the first model release there is no scorer, on purpose.
+        - alert: OrbitWatchModelServerDown
+          expr: |
+            (
+              absent(up{job="orbitwatch-anomaly",namespace="{{ $ns }}"} == 1)
+              or
+              sum(orbitwatch_anomaly_model_loaded{namespace="{{ $ns }}"}) == 0
+            )
+            and on ()
+            count(kube_service_info{namespace="{{ $ns }}",service="orbitwatch-anomaly"}) > 0
+          for: 5m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: no anomaly scorer is serving a model"
+            description: >-
+              For 5 minutes no scorer pod has answered a scrape or has a verified model loaded.
+              The API still serves positions, with "anomaly": {"status": "unavailable"}.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchModelServerDown.md
+
+        # A pod refused the pinned model: its signature, digest, version or manifest is wrong.
+        # Not "download" (S3 unreachable or the object missing): that is an outage, not tampering,
+        # and OrbitWatchModelServerDown covers it.
+        - alert: OrbitWatchModelIntegrity
+          expr: max by (reason) (orbitwatch_anomaly_model_refused{namespace="{{ $ns }}",reason!="download"}) == 1
+          for: 1m
+          labels: { severity: critical, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: the scorer refused the model artifact ({{ "{{" }} $labels.reason {{ "}}" }})"
+            description: >-
+              The model in S3 does not match what Git pins and CI signed. Someone may have
+              changed it. The pod keeps the model it had, or serves none.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchModelIntegrity.md
+
+        - alert: OrbitWatchModelDrift
+          expr: |
+            max by (feature, model_version) (orbitwatch_anomaly_feature_psi{namespace="{{ $ns }}"}) > {{ $m.psiThreshold }}
+            and on ()
+            max(orbitwatch_anomaly_drift_window_objects{namespace="{{ $ns }}"}) >= {{ int $m.psiMinObjects }}
+          for: 5m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: the {{ "{{" }} $labels.feature {{ "}}" }} inputs no longer look like the training data"
+            description: >-
+              PSI {{ "{{" }} $value | printf "%.2f" {{ "}}" }} (over {{ $m.psiThreshold }}) between the last 15 minutes of
+              scored objects and the training sample. Scores are less trustworthy until the
+              model is retrained on recent data.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchModelDrift.md
+
+        - alert: OrbitWatchAnomalyRateSpike
+          expr: |
+            orbitwatch_anomaly:flagged_share:ratio_rate15m
+              - on (model_version) max by (model_version) (orbitwatch_anomaly_expected_flagged_share{namespace="{{ $ns }}"})
+            > {{ $m.flaggedShareMaxExcess }}
+          for: 10m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: model {{ "{{" }} $labels.model_version {{ "}}" }} flags far more objects than expected"
+            description: >-
+              It flags {{ "{{" }} $value | humanizePercentage {{ "}}" }} more of the scored objects than it
+              flagged of its training sample. A bad model, bad input data, or a real event.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchAnomalyRateSpike.md
+
+        # A training run failed (a crash, not a gate refusal: a refused model is a normal run).
+        # Clears when the Job is cleaned up (ttlSecondsAfterFinished, 6 hours).
+        - alert: OrbitWatchTrainingFailed
+          expr: sum by (job_name) (kube_job_status_failed{namespace="{{ $ns }}",job_name=~"orbitwatch-ml-train.*"}) > 0
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: the training job {{ "{{" }} $labels.job_name {{ "}}" }} failed"
+            description: No new model from this run. The model serving is unchanged.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchTrainingFailed.md
+
+        # Same rule as the API's latency page: 2% of the 30-day budget in an hour
+        - alert: OrbitWatchModelLatencyFastBurn
+          expr: |
+            orbitwatch_anomaly:slo_errors:ratio_rate1h{slo="latency"} > (14.4 * {{ $m.latencyBudget }})
+            and
+            orbitwatch_anomaly:slo_errors:ratio_rate5m{slo="latency"} > (14.4 * {{ $m.latencyBudget }})
+          for: 2m
+          labels: { severity: critical, slo: latency, {{ $labels }} }
+          annotations:
+            summary: "OrbitWatch: anomaly scoring is slower than its SLO (200 ms)"
+            description: >-
+              Over 14.4% of scoring requests took over {{ $m.latencyThresholdSeconds }} s in the last
+              hour and the last 5 minutes. The API stops waiting after 150 ms and serves
+              positions without a score.
+            runbook_url: {{ .Values.runbooks }}/OrbitWatchModelLatencyFastBurn.md

@@ -1,0 +1,115 @@
+# promtool unit tests for the model rules (templates/model-rules.yaml; scripts/test-rules.sh).
+rule_files: [rules.yaml]
+# The API's own alerts (OrbitWatchDown) are left out: these series have no API.
+evaluation_interval: 1m
+tests:
+  - name: before the first model release there is no scorer and no alert
+    interval: 1m
+    input_series:
+      - { series: 'up{job="orbitwatch",namespace="orbitwatch"}', values: "1x60" }
+    promql_expr_test:
+      - { expr: 'ALERTS{service="orbitwatch-anomaly"}', eval_time: 60m, exp_samples: [] }
+
+  - name: a healthy scorer and a model that flags what it should, no alert
+    interval: 1m
+    input_series:
+      - { series: 'kube_service_info{namespace="orbitwatch",service="orbitwatch-anomaly"}', values: "1x90" }
+      - { series: 'up{job="orbitwatch-anomaly",namespace="orbitwatch",pod="a"}', values: "1x90" }
+      - { series: 'orbitwatch_anomaly_model_loaded{namespace="orbitwatch",pod="a"}', values: "1x90" }
+      - { series: 'orbitwatch_anomaly_model_refused{namespace="orbitwatch",pod="a",reason="digest"}', values: "0x90" }
+      - { series: 'orbitwatch_anomaly_expected_flagged_share{namespace="orbitwatch",pod="a",model_version="3"}', values: "0.01x90" }
+      # 300 scored a minute, 1.5% flagged: a few real manoeuvres more than the training sample had
+      - { series: 'orbitwatch_anomaly_scored_total{namespace="orbitwatch",pod="a",model_version="3"}', values: "0+300x90" }
+      - { series: 'orbitwatch_anomaly_flagged_total{namespace="orbitwatch",pod="a",model_version="3"}', values: "0+4.5x90" }
+      - { series: 'orbitwatch_anomaly_feature_psi{namespace="orbitwatch",pod="a",feature="inclination",model_version="3"}', values: "0.04x90" }
+      - { series: 'orbitwatch_anomaly_drift_window_objects{namespace="orbitwatch",pod="a"}', values: "800x90" }
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_bucket{namespace="orbitwatch",route="/satellites/{norad_id}/anomaly",le="0.2"}', values: "0+300x90" }
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_count{namespace="orbitwatch",route="/satellites/{norad_id}/anomaly"}', values: "0+300x90" }
+    promql_expr_test:
+      - expr: round(orbitwatch_anomaly:flagged_share:ratio_rate15m, 0.0001)
+        eval_time: 60m
+        exp_samples: [{ labels: '{model_version="3"}', value: 0.015 }]
+      - { expr: 'ALERTS{service="orbitwatch-anomaly"}', eval_time: 90m, exp_samples: [] }
+
+  - name: no scorer pod answers once the Service exists
+    interval: 1m
+    input_series:
+      - { series: 'kube_service_info{namespace="orbitwatch",service="orbitwatch-anomaly"}', values: "1x30" }
+      - { series: 'up{job="orbitwatch-anomaly",namespace="orbitwatch",pod="a"}', values: "1x10 0x20" }
+      - { series: 'orbitwatch_anomaly_model_loaded{namespace="orbitwatch",pod="a"}', values: "1x10" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelServerDown",alertstate="firing"})', eval_time: 14m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelServerDown",alertstate="firing"})', eval_time: 17m, exp_samples: [{ labels: "{}", value: 1 }] }
+
+  - name: pods answer but none has a verified model
+    interval: 1m
+    input_series:
+      - { series: 'kube_service_info{namespace="orbitwatch",service="orbitwatch-anomaly"}', values: "1x20" }
+      - { series: 'up{job="orbitwatch-anomaly",namespace="orbitwatch",pod="a"}', values: "1x20" }
+      - { series: 'orbitwatch_anomaly_model_loaded{namespace="orbitwatch",pod="a"}', values: "0x20" }
+      # S3 unreachable: an outage, not tampering, so no integrity page
+      - { series: 'orbitwatch_anomaly_model_refused{namespace="orbitwatch",pod="a",reason="download"}', values: "1x20" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",service="orbitwatch-anomaly"}
+        eval_time: 10m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchModelServerDown",alertstate="firing",namespace="orbitwatch",service="orbitwatch-anomaly",severity="warning"}', value: 1 }
+
+  - name: a tampered model pages within 2 minutes with the reason
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_anomaly_model_refused{namespace="orbitwatch",pod="a",reason="digest"}', values: "0x5 1x10" }
+      - { series: 'orbitwatch_anomaly_model_refused{namespace="orbitwatch",pod="b",reason="digest"}', values: "0x5 1x10" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",service="orbitwatch-anomaly"}
+        eval_time: 7m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchModelIntegrity",alertstate="firing",namespace="orbitwatch",reason="digest",service="orbitwatch-anomaly",severity="critical"}', value: 1 }
+
+  - name: drift fires on enough objects, and not on a handful
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_anomaly_feature_psi{namespace="orbitwatch",pod="a",feature="inclination",model_version="3"}', values: "0.4x30" }
+      - { series: 'orbitwatch_anomaly_drift_window_objects{namespace="orbitwatch",pod="a"}', values: "100x10 600x20" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelDrift"})', eval_time: 9m, exp_samples: [] }
+      - expr: ALERTS{alertstate="firing",service="orbitwatch-anomaly"}
+        eval_time: 17m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchModelDrift",alertstate="firing",feature="inclination",model_version="3",namespace="orbitwatch",service="orbitwatch-anomaly",severity="warning"}', value: 1 }
+
+  - name: a model flagging 12% of objects against an expected 1%
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_anomaly_expected_flagged_share{namespace="orbitwatch",pod="a",model_version="4"}', values: "0.01x60" }
+      - { series: 'orbitwatch_anomaly_scored_total{namespace="orbitwatch",pod="a",model_version="4"}', values: "0+300x60" }
+      - { series: 'orbitwatch_anomaly_flagged_total{namespace="orbitwatch",pod="a",model_version="4"}', values: "0+36x60" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",service="orbitwatch-anomaly"}
+        eval_time: 40m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchAnomalyRateSpike",alertstate="firing",model_version="4",service="orbitwatch-anomaly",namespace="orbitwatch",severity="warning"}', value: 1 }
+
+  - name: a failed training Job, and not the data Job
+    interval: 1m
+    input_series:
+      - { series: 'kube_job_status_failed{namespace="orbitwatch",job_name="orbitwatch-ml-train-29561234",reason="BackoffLimitExceeded"}', values: "0x3 1x10" }
+      - { series: 'kube_job_status_failed{namespace="orbitwatch",job_name="orbitwatch-ml-data-29561200",reason="BackoffLimitExceeded"}', values: "1x13" }
+    promql_expr_test:
+      - expr: ALERTS{alertstate="firing",service="orbitwatch-anomaly"}
+        eval_time: 5m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="OrbitWatchTrainingFailed",alertstate="firing",job_name="orbitwatch-ml-train-29561234",namespace="orbitwatch",service="orbitwatch-anomaly",severity="warning"}', value: 1 }
+
+  - name: every scoring request slow after 60 good minutes pages, and clears after the fix
+    interval: 1m
+    input_series:
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_count{namespace="orbitwatch",route="/score"}', values: "0+300x200" }
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_bucket{namespace="orbitwatch",route="/score",le="0.2"}', values: "0+300x60 18000+0x19 18300+300x119" }
+      # The page's own listing route is not scoring: slow, and ignored
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_count{namespace="orbitwatch",route="/satellites"}', values: "0+10x200" }
+      - { series: 'orbitwatch_anomaly_request_duration_seconds_bucket{namespace="orbitwatch",route="/satellites",le="0.2"}', values: "0x200" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelLatencyFastBurn",alertstate="firing"})', eval_time: 50m, exp_samples: [] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelLatencyFastBurn",alertstate="firing"})', eval_time: 72m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'count(ALERTS{alertname="OrbitWatchModelLatencyFastBurn"})', eval_time: 90m, exp_samples: [] }

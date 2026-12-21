@@ -14,6 +14,12 @@ One page per alert. The alert e-mail links straight to its page.
 | [OrbitWatchCatalogStale](OrbitWatchCatalogStale.md) | ticket | Orbit data older than 6 hours, or sample data served |
 | [OrbitWatchTleRefreshFailed](OrbitWatchTleRefreshFailed.md) | ticket | The last refresh job failed |
 | [OrbitWatchPolicyDenied](OrbitWatchPolicyDenied.md) | ticket | Kyverno refused something in the app's namespace |
+| [OrbitWatchModelIntegrity](OrbitWatchModelIntegrity.md) | page | The scorer refused the pinned model: signature, pin or digest wrong |
+| [OrbitWatchModelLatencyFastBurn](OrbitWatchModelLatencyFastBurn.md) | page | Scoring latency budget burning over 14.4x too fast over 1 hour and 5 minutes |
+| [OrbitWatchModelServerDown](OrbitWatchModelServerDown.md) | ticket | No scorer pod serving a verified model for 5 minutes |
+| [OrbitWatchModelDrift](OrbitWatchModelDrift.md) | ticket | An input's PSI over 0.25 against the training sample, on 300+ objects |
+| [OrbitWatchAnomalyRateSpike](OrbitWatchAnomalyRateSpike.md) | ticket | A model flags 5+ points more objects than expected, for 10 minutes |
+| [OrbitWatchTrainingFailed](OrbitWatchTrainingFailed.md) | ticket | A training Job failed (not a gate refusal) |
 
 A **page** (severity critical) needs someone now and repeats every hour. A **ticket** (severity warning) waits for
 working hours and is held back while the same SLO is paging. Everything is e-mailed through SNS, and again when resolved.
