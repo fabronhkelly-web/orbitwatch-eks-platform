@@ -12,7 +12,7 @@ output "configure_kubectl" {
 }
 
 output "ecr_repository_url" {
-  value = aws_ecr_repository.app.repository_url
+  value = data.aws_ecr_repository.app.repository_url
 }
 
 output "karpenter_node_role" {
@@ -55,9 +55,14 @@ output "fis_spot_template" {
 
 output "ml_bucket" {
   description = "Models, MLflow artifacts and catalog snapshots (ml.tf). Contains the account ID."
-  value       = aws_s3_bucket.ml.bucket
+  value       = data.aws_s3_bucket.ml.bucket
 }
 
 output "ml_ecr_repository_urls" {
-  value = { for k, r in aws_ecr_repository.ml : k => r.repository_url }
+  value = { for k, r in data.aws_ecr_repository.ml : k => r.repository_url }
+}
+
+output "backup_bucket" {
+  description = "Velero's backup bucket (data stack). Contains the account ID."
+  value       = data.aws_s3_bucket.backup.bucket
 }

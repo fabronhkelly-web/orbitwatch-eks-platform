@@ -104,3 +104,41 @@ metadata: { name: bad-anomaly-other-account, namespace: orbitwatch }
 spec:
   containers:
     - { name: c, image: "444455556666.dkr.ecr.eu-west-1.amazonaws.com/orbitwatch-anomaly:1", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+# Phase 7: a pod Velero restores with a file-system backup gets the restore-wait init container
+apiVersion: v1
+kind: Pod
+metadata: { name: good-restored-mlflow, namespace: orbitwatch }
+spec:
+  initContainers:
+    - { name: restore-wait, image: "docker.io/velero/velero:v1.18.5@sha256:cb6211a50cc2e14392399b071ff2346585edf5f93a5039b61a5f3f7f88aab71e", resources: { requests: { cpu: 10m, memory: 32Mi }, limits: { cpu: 100m, memory: 64Mi } } }
+  containers:
+    - { name: mlflow, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch-ml:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+# The helper's image as a running container, not an init container
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-helper-as-container, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: restore-wait, image: "docker.io/velero/velero:v1.18.5@sha256:cb6211a50cc2e14392399b071ff2346585edf5f93a5039b61a5f3f7f88aab71e", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+# The helper's image under another name
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-helper-other-name, namespace: orbitwatch }
+spec:
+  initContainers:
+    - { name: setup, image: "docker.io/velero/velero:v1.18.5@sha256:cb6211a50cc2e14392399b071ff2346585edf5f93a5039b61a5f3f7f88aab71e", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+# The right name, but the tag without the pinned digest
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-helper-unpinned, namespace: orbitwatch }
+spec:
+  initContainers:
+    - { name: restore-wait, image: "docker.io/velero/velero:v1.18.5", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }

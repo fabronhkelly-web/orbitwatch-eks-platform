@@ -45,3 +45,7 @@ model:
   # The threshold flags 1% of the training sample. 5 points more than that, for 10 minutes, is
   # not a few real manoeuvres: the model or the data is wrong (the shuffled-columns model: 13%).
   flaggedShareMaxExcess: "0.05"
+
+# Velero (templates/backup-rules.yaml, docs/dr): RPO 24 hours, plus 2 hours for a slow daily run
+backup:
+  maxAgeHours: 26

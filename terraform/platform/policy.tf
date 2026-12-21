@@ -21,7 +21,7 @@ module "kyverno_pod_identity" {
         "ecr:GetDownloadUrlForLayer",
         "ecr:ListImageReferrers", # signatures are stored as OCI referrers of the image
       ]
-      resources = concat([aws_ecr_repository.app.arn], [for r in aws_ecr_repository.ml : r.arn]) # ml.tf
+      resources = concat([data.aws_ecr_repository.app.arn], [for r in data.aws_ecr_repository.ml : r.arn]) # terraform/data/registry.tf
     },
     {
       sid       = "RegistryLogin" # has no resource-level permissions

@@ -1,0 +1,42 @@
+{{- $labels := "service: velero, namespace: velero" }}
+# Velero's backups (docs/dr). Velero reports per schedule; ad-hoc backups (scripts/p7.sh backup)
+# have schedule="". velero_backup_last_successful_timestamp is recomputed from the Backup objects
+# every minute, the ones synced from the bucket included, so it survives a Velero restart and a
+# rebuilt cluster: a fresh cluster knows when the last backup in S3 was made.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: orbitwatch-backup
+  namespace: {{ .Release.Namespace }}
+spec:
+  groups:
+    - name: orbitwatch-backup-alerts
+      rules:
+        # 1 = the last backup of that schedule completed. 0 = Failed or PartiallyFailed (a volume
+        # or an item that could not be copied). Stays until the next good backup of the schedule
+        - alert: VeleroBackupFailed
+          expr: max by (schedule) (velero_backup_last_status) == 0
+          for: 5m
+          labels: { severity: warning, {{ $labels }} }
+          annotations:
+            summary: "Velero: the last {{ "{{" }} if $labels.schedule {{ "}}" }}{{ "{{" }} $labels.schedule {{ "}}" }}{{ "{{" }} else {{ "}}" }}ad-hoc{{ "{{" }} end {{ "}}" }} backup failed"
+            description: >-
+              The last backup did not complete, or completed without some items or volumes. The backups before it
+              are still there and locked, so nothing is lost yet; the next restore point is.
+            runbook_url: {{ .Values.runbooks }}/VeleroBackupFailed.md
+
+        # The RPO is 24 hours: one daily backup plus 2 hours' slack. No successful backup at all,
+        # or no Velero to say so, also counts
+        - alert: VeleroBackupMissing
+          expr: |
+            time() - max(velero_backup_last_successful_timestamp) > {{ mul .Values.backup.maxAgeHours 3600 }}
+            or
+            absent(velero_backup_last_successful_timestamp)
+          for: 15m
+          labels: { severity: critical, {{ $labels }} }
+          annotations:
+            summary: "Velero: no successful backup for over {{ .Values.backup.maxAgeHours }} hours"
+            description: >-
+              The newest completed backup is older than the 24-hour RPO allows, or Velero is not reporting.
+              A namespace or cluster lost now would lose more than a day of state.
+            runbook_url: {{ .Values.runbooks }}/VeleroBackupMissing.md

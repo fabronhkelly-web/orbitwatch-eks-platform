@@ -199,9 +199,10 @@ expect_denied() {  # $1 = the policy that must be named; rest as try_pod
 # Hide account IDs and IPs on screen (screenshots) and in the log; teardown stays raw so its prompt shows
 main() {
   if [ "$STEP" = down ]; then run "$@"; exit $?; fi
-  # Phase 5 shows audit records and node names: hide every address and the person's name too
+  # Phases 5 and 7 show audit records (EKS audit log, CloudTrail) and node names: hide every
+  # address and the person's name too
   local extra=()
-  [ "$PHASE" = 5 ] && extra=(-e 's/\bip-[0-9]+-[0-9]+-([0-9]+-[0-9]+)(\.ec2\.internal)?/node-\1/g'
+  [[ "$PHASE" =~ ^[57]$ ]] && extra=(-e 's/\bip-[0-9]+-[0-9]+-([0-9]+-[0-9]+)(\.ec2\.internal)?/node-\1/g'
     -e 's/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\b/<ip>/g' -e 's/[[:alnum:]_.+-]+@[[:alnum:]-]+(\.[[:alnum:]-]+)+/<email>/g'
     -e 's/(assumed-role\/[^/ "]+\/)[^ ",}]+/\1<user>/g')
   run "$@" 2>&1 | sed -u -E -e 's/(^|[^0-9])[0-9]{12}([^0-9]|$)/\1<acct>\2/g; s/\b[0-9]{1,3}(\.[0-9]{1,3}){3}\/32/<your-ip>\/32/g' "${extra[@]}" \

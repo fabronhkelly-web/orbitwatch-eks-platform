@@ -29,3 +29,9 @@ helm template orbitwatch-monitoring deploy/helm/monitoring --namespace monitorin
 # The admission policy allows exactly one public image: the one the chart uses
 IMAGE=$(sed -nE 's/^  image: (.*curl.*)$/\1/p' deploy/helm/orbitwatch/values.yaml)
 grep -qF "'$IMAGE'" deploy/policies/restrict-image-sources.yaml || { echo "loadgen.image and restrict-image-sources.yaml differ"; exit 1; }
+# ...and exactly one Velero image, the restore helper: the one Terraform installs (terraform/platform/backup.tf)
+V=$(sed -nE '/variable "velero_version"/,/^}/s/^ *default *= *"(.*)"$/\1/p' terraform/platform/variables.tf)
+D=$(sed -nE '/variable "velero_image_digest"/,/^}/s/^ *default *= *"(.*)"$/\1/p' terraform/platform/variables.tf)
+[ -n "$V" ] && [ -n "$D" ] || { echo "velero_version or velero_image_digest not found in variables.tf"; exit 1; }
+grep -qF "'docker.io/velero/velero:$V@$D'" deploy/policies/restrict-image-sources.yaml || { echo "the Velero image in variables.tf and restrict-image-sources.yaml differ"; exit 1; }
+grep -qF "docker.io/velero/velero:$V@$D" deploy/policy-tests/pods.yaml || { echo "the policy tests don't use the Velero image Terraform installs"; exit 1; }

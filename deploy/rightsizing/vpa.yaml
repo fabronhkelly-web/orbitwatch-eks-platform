@@ -1,0 +1,90 @@
+# Phase 7 right-sizing (docs/cost-report.md, scripts/p7.sh rightsize). The VPA recommender
+# watches each long-running workload and suggests requests. updateMode "Off": it never evicts or
+# rewrites a pod. Requests change only through Git, after review. Applied by scripts/p7.sh gitops.
+# Not here: the CronJobs. A job that runs once a day for two minutes gives the recommender almost
+# nothing to go on; training's limit comes from its measured peak instead (orbitwatch-ml values).
+# Monitoring workloads are installed by Terraform (terraform/platform/monitoring.tf): their
+# requests change there.
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: orbitwatch, namespace: orbitwatch }
+spec:
+  targetRef: { apiVersion: argoproj.io/v1alpha1, kind: Rollout, name: orbitwatch }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: orbitwatch-anomaly, namespace: orbitwatch }
+spec:
+  targetRef: { apiVersion: argoproj.io/v1alpha1, kind: Rollout, name: orbitwatch-anomaly }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: mlflow, namespace: orbitwatch }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: Deployment, name: mlflow }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: loadgen, namespace: orbitwatch }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: Deployment, name: loadgen }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: prometheus, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: StatefulSet, name: prometheus-kps-prometheus }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: alertmanager, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: StatefulSet, name: alertmanager-kps-alertmanager }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: loki, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: StatefulSet, name: loki }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: grafana, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: Deployment, name: grafana }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: kps-operator, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: Deployment, name: kps-operator }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: kube-state-metrics, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: Deployment, name: kps-kube-state-metrics }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: node-exporter, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: DaemonSet, name: kps-prometheus-node-exporter }
+  updatePolicy: { updateMode: "Off" }
+---
+apiVersion: autoscaling.k8s.io/v1
+kind: VerticalPodAutoscaler
+metadata: { name: alloy, namespace: monitoring }
+spec:
+  targetRef: { apiVersion: apps/v1, kind: DaemonSet, name: alloy }
+  updatePolicy: { updateMode: "Off" }

@@ -1,6 +1,9 @@
 # Signature checks only look at our own registry path. This closes the gap: nothing else runs
 # in the namespace, except the load generator's public image, pinned to one digest. Our three
 # repositories: the API (orbitwatch), training and MLflow (orbitwatch-ml), the scorer (orbitwatch-anomaly).
+# One more exception, for restores only: Velero adds an init container named restore-wait to a
+# pod it restores with a file-system backup (MLflow), to hold the pod until its files are back.
+# Only that name, only as an init container, only this exact Velero image (docs/dr).
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -20,14 +23,27 @@ spec:
         operations: ["CREATE", "UPDATE"]
         resources: ["pods", "pods/ephemeralcontainers"]
   variables:
-    - name: allContainers
+    - name: runningContainers
       expression: >-
-        object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])
+        object.spec.containers + object.spec.?ephemeralContainers.orValue([])
+    - name: initContainers
+      expression: "object.spec.?initContainers.orValue([])"
     # Keep in step with loadgen.image in deploy/helm/orbitwatch/values.yaml (render-chart.sh checks it)
     - name: loadgenImage
       expression: "'docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c'"
+    # Keep in step with velero_version and velero_image_digest in terraform/platform/variables.tf (render-chart.sh checks it)
+    - name: restoreHelperImage
+      expression: "'docker.io/velero/velero:v1.18.5@sha256:cb6211a50cc2e14392399b071ff2346585edf5f93a5039b61a5f3f7f88aab71e'"
+    - name: ourRepositories
+      expression: "'^[0-9]{12}[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/orbitwatch(-ml|-anomaly)?[:@]'"
   validations:
     - expression: >-
-        variables.allContainers.all(c, c.image == variables.loadgenImage ||
-        c.image.matches('^[0-9]{12}[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/orbitwatch(-ml|-anomaly)?[:@]'))
-      message: only images from the orbitwatch, orbitwatch-ml and orbitwatch-anomaly ECR repositories (or the pinned load generator) may run here
+        variables.runningContainers.all(c, c.image == variables.loadgenImage ||
+        c.image.matches(variables.ourRepositories))
+        &&
+        variables.initContainers.all(c, c.image == variables.loadgenImage ||
+        c.image.matches(variables.ourRepositories) ||
+        (c.name == 'restore-wait' && c.image == variables.restoreHelperImage))
+      message: >-
+        only images from the orbitwatch, orbitwatch-ml and orbitwatch-anomaly ECR repositories (or the pinned load
+        generator, or Velero's pinned restore helper as the restore-wait init container) may run here

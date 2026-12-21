@@ -20,6 +20,8 @@ One page per alert. The alert e-mail links straight to its page.
 | [OrbitWatchModelDrift](OrbitWatchModelDrift.md) | ticket | An input's PSI over 0.25 against the training sample, on 300+ objects |
 | [OrbitWatchAnomalyRateSpike](OrbitWatchAnomalyRateSpike.md) | ticket | A model flags 5+ points more objects than expected, for 10 minutes |
 | [OrbitWatchTrainingFailed](OrbitWatchTrainingFailed.md) | ticket | A training Job failed (not a gate refusal) |
+| [VeleroBackupFailed](VeleroBackupFailed.md) | ticket | The last backup of a schedule (or the last ad-hoc one) failed or partly failed |
+| [VeleroBackupMissing](VeleroBackupMissing.md) | page | No completed backup for 26 hours (RPO 24 h), or Velero reports nothing |
 
 A **page** (severity critical) needs someone now and repeats every hour. A **ticket** (severity warning) waits for
 working hours and is held back while the same SLO is paging. Everything is e-mailed through SNS, and again when resolved.

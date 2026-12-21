@@ -70,9 +70,9 @@ module "external_secrets_pod_identity" {
       ]
     },
     {
-      sid       = "DecryptThem"
+      sid       = "DecryptThem" # the platform's secrets, and Velero's kopia key (data stack, kept between clusters)
       actions   = ["kms:Decrypt"]
-      resources = [aws_kms_key.secrets.arn]
+      resources = [aws_kms_key.secrets.arn, data.aws_kms_alias.backup.target_key_arn]
       condition = [{
         test     = "StringEquals"
         variable = "kms:ViaService"

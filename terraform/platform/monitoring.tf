@@ -201,8 +201,9 @@ resource "helm_release" "kube_prometheus_stack" {
     "kube-state-metrics" = {
       nodeSelector = local.system_nodes
       resources    = { requests = { cpu = "10m", memory = "48Mi" }, limits = { memory = "192Mi" } }
-      # Node labels are off by default; the dashboard counts Spot nodes with this one
-      metricLabelsAllowlist = ["nodes=[karpenter.sh/capacity-type,workload]"]
+      # Node labels are off by default. The dashboard counts Spot nodes with the capacity type;
+      # scripts/p7.sh cost adds up node-hours per instance type and zone for the cost report
+      metricLabelsAllowlist = ["nodes=[karpenter.sh/capacity-type,workload,node.kubernetes.io/instance-type,topology.kubernetes.io/zone]"]
     }
 
     # On every node, the app's included

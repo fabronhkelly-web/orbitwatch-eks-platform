@@ -1,0 +1,82 @@
+# promtool unit tests for the backup alerts (templates/backup-rules.yaml; scripts/test-rules.sh).
+# promtool's clock starts at 0, so a timestamp value of 0 means "a backup completed at the start".
+# Series are sampled every minute: a gap longer than 5 minutes would make them look absent.
+rule_files: [backup-rules.yaml]
+evaluation_interval: 1m
+tests:
+  - name: a daily backup two hours ago, no alert
+    interval: 1m
+    input_series:
+      - { series: 'velero_backup_last_successful_timestamp{schedule="orbitwatch-daily"}', values: "0x180" }
+      - { series: 'velero_backup_last_status{schedule="orbitwatch-daily"}', values: "1x180" }
+    promql_expr_test:
+      - { expr: 'ALERTS{service="velero"}', eval_time: 3h, exp_samples: [] }
+
+  - name: no new backup for 26 hours fires VeleroBackupMissing after 15 minutes
+    interval: 1m
+    input_series:
+      # The schedule stopped making backups; Velero still reports the old one
+      - { series: 'velero_backup_last_successful_timestamp{schedule="orbitwatch-daily"}', values: "0x1700" }
+      - { series: 'velero_backup_last_status{schedule="orbitwatch-daily"}', values: "1x1700" }
+    promql_expr_test:
+      # 26 h = 93600 s; over the line from 26h00m01s, firing 15 minutes later
+      - { expr: 'ALERTS{alertname="VeleroBackupMissing"}', eval_time: 25h50m, exp_samples: [] }
+      - expr: ALERTS{alertname="VeleroBackupMissing"}
+        eval_time: 26h10m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="VeleroBackupMissing",alertstate="pending",namespace="velero",service="velero",severity="critical"}', value: 1 }
+      - expr: ALERTS{alertname="VeleroBackupMissing"}
+        eval_time: 26h20m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="VeleroBackupMissing",alertstate="firing",namespace="velero",service="velero",severity="critical"}', value: 1 }
+
+  - name: an ad-hoc backup counts toward the RPO as well as a scheduled one
+    interval: 1m
+    input_series:
+      - { series: 'velero_backup_last_successful_timestamp{schedule="orbitwatch-daily"}', values: "0x1700" }
+      # The ad-hoc backup before a drill, 20 hours in (72000 s)
+      - { series: 'velero_backup_last_successful_timestamp{schedule=""}', values: "_x1200 72000x500" }
+    promql_expr_test:
+      - { expr: 'ALERTS{alertname="VeleroBackupMissing"}', eval_time: 27h, exp_samples: [] }
+
+  - name: Velero not reporting at all fires VeleroBackupMissing
+    interval: 1m
+    input_series:
+      - { series: 'up{job="velero",namespace="velero"}', values: "0x40" }
+    promql_expr_test:
+      - { expr: 'ALERTS{alertname="VeleroBackupMissing",alertstate="firing"}', eval_time: 10m, exp_samples: [] }
+      - expr: ALERTS{alertname="VeleroBackupMissing",alertstate="firing"}
+        eval_time: 20m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="VeleroBackupMissing",alertstate="firing",namespace="velero",service="velero",severity="critical"}', value: 1 }
+
+  - name: a failed scheduled backup fires VeleroBackupFailed until the next good one
+    interval: 1m
+    input_series:
+      - { series: 'velero_backup_last_successful_timestamp{schedule="orbitwatch-daily"}', values: "0x120" }
+      # Good, then the 30-minute run fails (or partly fails), then the next run succeeds at 90 minutes
+      - { series: 'velero_backup_last_status{schedule="orbitwatch-daily"}', values: "1x30 0x60 1x30" }
+    alert_rule_test:
+      - { eval_time: 33m, alertname: VeleroBackupFailed, exp_alerts: [] }
+      - eval_time: 40m
+        alertname: VeleroBackupFailed
+        exp_alerts:
+          - exp_labels: { severity: warning, service: velero, namespace: velero, schedule: orbitwatch-daily }
+            exp_annotations:
+              summary: "Velero: the last orbitwatch-daily backup failed"
+              description: >-
+                The last backup did not complete, or completed without some items or volumes. The backups before it
+                are still there and locked, so nothing is lost yet; the next restore point is.
+              runbook_url: https://github.com/fabronhkelly-web/orbitwatch-eks-platform/blob/main/docs/runbooks/VeleroBackupFailed.md
+      - { eval_time: 100m, alertname: VeleroBackupFailed, exp_alerts: [] }
+
+  - name: a failed ad-hoc backup is named as such
+    interval: 1m
+    input_series:
+      - { series: 'velero_backup_last_successful_timestamp{schedule="orbitwatch-daily"}', values: "0x30" }
+      - { series: 'velero_backup_last_status{schedule=""}', values: "0x30" }
+    promql_expr_test:
+      - expr: ALERTS{alertname="VeleroBackupFailed",alertstate="firing"}
+        eval_time: 10m
+        exp_samples:
+          - { labels: 'ALERTS{alertname="VeleroBackupFailed",alertstate="firing",namespace="velero",service="velero",severity="warning"}', value: 1 }

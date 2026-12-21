@@ -120,3 +120,46 @@ variable "kyverno_chart_version" {
   type        = string
   default     = "3.10.0"
 }
+
+# Phase 7: backup and cost (backup.tf, cost.tf). Newest at the time of phase 7
+variable "velero_chart_version" {
+  description = "vmware-tanzu/velero chart version (12.2.6 = Velero 1.18.x)."
+  type        = string
+  default     = "12.2.6"
+}
+
+variable "velero_version" {
+  description = "Velero image tag: the newest patch of the chart's minor (12.2.6 ships v1.18.2)."
+  type        = string
+  default     = "v1.18.5"
+}
+
+variable "velero_image_digest" {
+  description = "Digest of docker.io/velero/velero:<velero_version> (multi-arch index). Also the restore helper's image, which Kyverno allows by this exact reference."
+  type        = string
+  default     = "sha256:cb6211a50cc2e14392399b071ff2346585edf5f93a5039b61a5f3f7f88aab71e"
+}
+
+variable "velero_aws_plugin_image" {
+  description = "velero-plugin-for-aws: v1.14.x is the line for Velero 1.18.x (the plugin's compatibility table)."
+  type        = string
+  default     = "docker.io/velero/velero-plugin-for-aws:v1.14.5@sha256:10e721576fcdad8b3cf2824015f8bab859d86282bb70f4492be80bec00ff5d84"
+}
+
+variable "kubectl_image_tag" {
+  description = "registry.k8s.io/kubectl for Velero's CRD upgrade hook; match kubernetes_version's minor."
+  type        = string
+  default     = "v1.37.4"
+}
+
+variable "opencost_chart_version" {
+  description = "opencost/opencost chart version (2.5.37 = OpenCost 1.122.0, images pinned by digest in the chart)."
+  type        = string
+  default     = "2.5.37"
+}
+
+variable "vpa_chart_version" {
+  description = "fairwinds-stable/vpa chart version (5.2.2 = VPA 1.7.1, with metrics-server as a subchart)."
+  type        = string
+  default     = "5.2.2"
+}

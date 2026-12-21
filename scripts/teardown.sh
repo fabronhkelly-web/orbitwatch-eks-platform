@@ -3,7 +3,13 @@
 # Terraform state. If the cluster is destroyed first, those EC2 instances are orphaned
 # and keep billing (and block the VPC from deleting).
 # The bootstrap stack (state bucket, OIDC role) is kept: it costs ~nothing.
+# Since phase 7 so is the data stack (terraform/data: images, models, backups): a cluster loss
+# must not take them with it. scripts/p7.sh down removes it after this script, at the very end.
+# TEARDOWN_AUTO_APPROVE=yes skips terraform's own prompt: only scripts/p7.sh dr2 sets it, after
+# the owner has typed the confirmation there.
 set -euo pipefail
+DESTROY_ARGS=()
+[ "${TEARDOWN_AUTO_APPROVE:-}" = yes ] && DESTROY_ARGS=(-auto-approve)
 
 # Network interfaces the VPC CNI attached to nodes can stay behind, detached ("available"), after
 # their instance is terminated. Nothing deletes them, and they block the subnets and the node
@@ -103,19 +109,13 @@ delete_leftover_enis
 echo "3/4 terraform destroy (about 15 minutes)"
 # The system nodes are terminated during the destroy itself, so their interfaces can only be
 # cleaned up after it fails on them: then clean up and try once more.
-if ! terraform -chdir=terraform/platform destroy; then
+if ! terraform -chdir=terraform/platform destroy "${DESTROY_ARGS[@]}"; then
   echo "   destroy failed: removing leftover network interfaces, then trying once more"
   delete_leftover_enis
-  terraform -chdir=terraform/platform destroy
+  terraform -chdir=terraform/platform destroy "${DESTROY_ARGS[@]}"
 fi
-
-# The model bucket is versioned; force_destroy removed every version with it. Check, because a
-# bucket left behind keeps its objects (and costs) after the stack is gone
-ML_BUCKET="orbitwatch-mlflow-$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
-if aws s3api head-bucket --bucket "$ML_BUCKET" >/dev/null 2>&1; then
-  echo "The model bucket still exists after the destroy: empty it (every version) and delete it by hand"; exit 1
-fi
-echo "   model bucket: gone"
+# The model bucket, the images and the backups are in the data stack since phase 7, and stay
+echo "   kept: the data stack (images, model bucket, backups and their replica)"
 
 echo "4/4 Checking for orphaned instances"
 aws ec2 describe-instances \

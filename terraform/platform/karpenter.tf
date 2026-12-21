@@ -55,6 +55,8 @@ resource "helm_release" "karpenter" {
     nodeSelector = {
       workload = "system"
     }
+    # Phase 7: what consolidation did (karpenter_nodeclaims_disrupted_total), for the cost report
+    serviceMonitor = { enabled = true }
     controller = {
       resources = {
         requests = { cpu = "200m", memory = "256Mi" }

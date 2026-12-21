@@ -5,7 +5,9 @@
 # needs no NetworkPolicy rule).
 #
 # Backend store: SQLite on an emptyDir. A restarted pod starts with an empty registry; every
-# artifact is in S3 and scripts/mlflow-restore.sh rebuilds the registry from them. Production
+# artifact is in S3 and scripts/mlflow-restore.sh rebuilds the registry from them. Since phase 7
+# Velero also backs the database up (the annotation below), so a restore brings back the runs'
+# metadata and aliases too, as they were at the backup (docs/dr). Production
 # would use RDS/Aurora PostgreSQL (README, "MLflow storage"). Artifacts: S3, through MLflow's
 # proxy, so only this pod's role may write under mlflow/.
 apiVersion: apps/v1
@@ -25,6 +27,10 @@ spec:
   template:
     metadata:
       labels: { app: mlflow }
+      annotations:
+        # Velero copies this volume (the registry and the runs' metadata) with every backup of
+        # the namespace (file-system backup, docs/dr). Only this one: tmp is a pass-through
+        backup.velero.io/backup-volumes: db
     spec:
       serviceAccountName: mlflow
       automountServiceAccountToken: false
