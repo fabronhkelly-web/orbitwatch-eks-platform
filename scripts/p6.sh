@@ -112,8 +112,14 @@ mlflow_up() {
   curl -sf --retry 15 --retry-delay 1 --retry-connrefused "$MLFLOW/health" > /dev/null || die "MLflow does not answer"
 }
 set_champion() {  # $1 = version
-  c "curl -s -X POST $MLFLOW/api/2.0/mlflow/registered-models/alias -H 'Content-Type: application/json' -d '{\"name\":\"orbit-anomaly\",\"alias\":\"champion\",\"version\":\"$1\"}'; echo" \
-    || die "could not set the champion alias"
+  local out
+  printf '\n\033[1;36m$ curl -s -X POST %s/api/2.0/mlflow/registered-models/alias -d {"name":"orbit-anomaly","alias":"champion","version":"%s"}\033[0m\n' "$MLFLOW" "$1"
+  out=$(curl -s -X POST "$MLFLOW/api/2.0/mlflow/registered-models/alias" -H 'Content-Type: application/json' \
+    -d "{\"name\":\"orbit-anomaly\",\"alias\":\"champion\",\"version\":\"$1\"}")
+  if grep -q error_code <<< "$out"; then
+    echo "$out"
+    die "MLflow does not know version $1 (restarted, empty registry?): run bash scripts/mlflow-restore.sh"
+  fi
   c "curl -s '$MLFLOW/api/2.0/mlflow/registered-models/alias?name=orbit-anomaly&alias=champion' | python -c 'import json,sys; v=json.load(sys.stdin)[\"model_version\"]; print(\"champion -> version\", v[\"version\"], {t[\"key\"]: t[\"value\"] for t in v.get(\"tags\", []) if t[\"key\"] in (\"gate\", \"recall\", \"fpr\")})'"
 }
 
@@ -185,6 +191,17 @@ for m in r["status"].get("metricResults", []):
     name, phase, value = m["name"], m.get("phase", ""), last.get("value", "-")
     print(f"  {name:20} {phase:12} last value {value}")
 PY
+}
+# Every registered version with its gate, recall, FPR and aliases (MLflow REST, GET)
+list_versions() {
+  printf '\n\033[1;36m$ curl -s -G %s/api/2.0/mlflow/model-versions/search --data-urlencode "filter=name='"'"'orbit-anomaly'"'"'"\033[0m\n' "$MLFLOW"
+  curl -s -G "$MLFLOW/api/2.0/mlflow/model-versions/search" --data-urlencode "filter=name='orbit-anomaly'" \
+    --data-urlencode max_results=50 | python -c 'import json, sys
+for v in sorted(json.load(sys.stdin).get("model_versions", []), key=lambda v: int(v["version"])):
+    tags = {t["key"]: t["value"] for t in v.get("tags", []) if t["key"] in ("gate", "recall", "fpr")}
+    print("version", v["version"], tags)' | tr -d '\r'
+  echo "champion -> version $(curl -s "$MLFLOW/api/2.0/mlflow/registered-models/alias?name=orbit-anomaly&alias=champion" \
+    | python -c 'import json,sys; print(json.load(sys.stdin).get("model_version", {}).get("version", "none"))' | tr -d '\r')"
 }
 need_model() { [ -n "$(pinned version)" ] || die "no model is released yet: run train and promote first"; }
 
@@ -469,7 +486,7 @@ mlflow-restore)
   start_job orbitwatch-ml-restore "$JOB" "CHAMPION_VERSION=$V"
   wait_job "$JOB" 900 || { kubectl -n orbitwatch logs "job/$JOB" --tail=30; die "the restore job failed"; }
   c "kubectl -n orbitwatch logs job/$JOB | grep -v '^{\"time\"'"
-  c "curl -s -X POST $MLFLOW/api/2.0/mlflow/model-versions/search -H 'Content-Type: application/json' -d '{\"filter\":\"name=\\u0027orbit-anomaly\\u0027\",\"max_results\":50}' | python -c 'import json,sys; [print(\"version\", v[\"version\"], {t[\"key\"]: t[\"value\"] for t in v.get(\"tags\", []) if t[\"key\"] in (\"gate\", \"recall\", \"fpr\")}, v.get(\"aliases\", [])) for v in sorted(json.load(sys.stdin).get(\"model_versions\", []), key=lambda v: int(v[\"version\"]))]'"
+  list_versions
   ok "Registry rebuilt$([ -n "$V" ] && echo ", champion -> $V (the version Git pins)")"
   ;;
 
