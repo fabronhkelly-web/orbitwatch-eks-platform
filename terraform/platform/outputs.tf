@@ -52,3 +52,12 @@ output "fis_spot_template" {
   description = "FIS experiment template for game day 2"
   value       = aws_fis_experiment_template.spot_interruption.id
 }
+
+output "ml_bucket" {
+  description = "Models, MLflow artifacts and catalog snapshots (ml.tf). Contains the account ID."
+  value       = aws_s3_bucket.ml.bucket
+}
+
+output "ml_ecr_repository_urls" {
+  value = { for k, r in aws_ecr_repository.ml : k => r.repository_url }
+}
