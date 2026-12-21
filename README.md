@@ -22,7 +22,7 @@ with written postmortems, ML model serving, and tested backup/restore.
 | 3. Edge and secrets | Route 53 + ACM (HTTPS), AWS Load Balancer Controller, ExternalDNS, External Secrets + Secrets Manager, Kyverno policies, NetworkPolicies | ✅ Done |
 | 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods | ✅ Done |
 | 5. Game day | Five injected failures with written hypotheses, measured TTD/TTM/TTR, blameless postmortems, an incident timeline built from evidence, and a security finding fixed | ✅ Done |
-| 6. ML serving | Orbit-anomaly model with MLflow versioning and model metrics | ⏳ Planned |
+| 6. ML serving | Orbit-anomaly model (IsolationForest) with MLflow tracking and registry, a quality gate, keyless-signed model manifests the scorer verifies before loading, a canary on the model's own metrics, and drift alerts | ✅ Done |
 | 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
 
 ## Architecture (phases 1 to 4)
@@ -104,12 +104,13 @@ for the canary and game-day phases.
 | Control | How |
 |---|---|
 | No long-lived keys | Workstation uses IAM Identity Center (SSO); CI uses GitHub OIDC pinned to `main` of this repo |
-| Least privilege for CI | The CI role can push to one ECR repository, nothing else |
+| Least privilege for CI | The CI role can push to one ECR repository. While the platform is up it may also push the two ML images and, for a model release, read models and write one kind of object: the signature next to a manifest |
 | Cluster access | EKS access entries (no aws-auth ConfigMap); API endpoint limited to one IP |
 | Node hardening | IMDSv2 only, hop limit 1 (pods can't read node credentials), encrypted gp3 volumes, SSM instead of SSH |
 | Workload hardening | Non-root UID, read-only root filesystem, all capabilities dropped, seccomp RuntimeDefault, Pod Security "restricted" on the namespace |
 | Audit | EKS control-plane audit logs and VPC flow logs to CloudWatch; Kubernetes secrets envelope-encrypted with KMS |
-| Signed releases | cosign keyless: the signature is tied to this repository's `app-ci` workflow on `main`, so there is no signing key to store or leak. Signed by digest |
+| Signed releases | cosign keyless: the signature is tied to this repository's `app-ci` workflow on `main` (`ml-ci` for the ML images), so there is no signing key to store or leak. Signed by digest. Kyverno checks each image against its own workflow |
+| Model supply chain | Models are skops files, never pickles. Every release is a SHA-256 manifest of the model's files, signed keyless by `model-release.yml` on `main` and pinned by hash in Git. The scorer verifies pin, signature, version and digests before it loads anything ([threat model](#threat-model)) |
 | Admission control | Kyverno refuses any pod in the app's namespace that isn't signed by that workflow, comes from another registry, uses `:latest`, or has no requests and limits. It fails closed, and only for that namespace, so a Kyverno outage can't block system pods |
 | TLS | ACM certificate, TLS 1.2 and 1.3 only, HTTP redirected to HTTPS |
 | Secrets | The admin key lives in Secrets Manager under its own KMS key. Terraform creates it with write-only arguments, so it isn't in the state file. Pods get it as a read-only file, never an environment variable, and it is never logged |
@@ -301,6 +302,110 @@ TTD, TTM and TTR count from the moment the fault took effect. What the misses we
 
 The screenshots are taken from the runner's logs and timelines.
 
+### Phase 6: ML serving (run 2026-12-20)
+An orbit-anomaly model scores each satellite's latest element set, and the API shows the score next to its position. The
+point of the phase is everything around the model: tracking, a gate, a signed supply chain, a canary that judges the
+model and not just the server, and alerts when the data moves. [Model card](docs/model-card.md) ·
+[runbooks](docs/runbooks/README.md) · runner: `scripts/p6.sh`.
+
+**The model.** An IsolationForest (scikit-learn, 300 trees) on two features: how far an object's mean motion and
+inclination are from the median of the other objects of its own launch. The threshold flags the 1% most unusual
+objects of the training sample. On the orbit values alone the model was useless (recall 1.1% at a 1.1% false-positive
+rate: other satellites fly at every inclination); relative to its launch siblings it works. It is evaluated on synthetic
+manoeuvres: every 5th catalog object is held out and gets a shifted copy (mean motion 3-10%, or inclination 3-15
+degrees). There are no labelled manoeuvres in public data, so this is outlier scoring, not a proven manoeuvre detector.
+
+```mermaid
+flowchart LR
+  ct[CelesTrak active group<br/>once a day] --> dj[data CronJob] --> s3d[(S3 data/)]
+  s3d --> tj[training Job on Spot] --> mf[MLflow<br/>runs + registry] --> s3m[(S3 mlflow/<br/>model, manifest)]
+  tj --> gate{quality gate}
+  gate -- passed --> req[promote: commit<br/>release request]
+  req --> mr[model-release.yml<br/>check digests + gate<br/>cosign sign-blob] --> pin[commit: pin version,<br/>path, manifest SHA-256]
+  pin --> argo[Argo CD] --> ro[Rollout canary<br/>33% / 66%, analysis]
+  ro --> sc[scorer: verify pin,<br/>signature, digests,<br/>then load] --> api[API: anomaly field,<br/>150 ms timeout]
+  s3m --> sc
+```
+
+| Model 1 (released) | Value |
+|---|---|
+| Training data | 16,949 objects from CelesTrak's `active` group; 13,539 trained on, 3,410 held out |
+| Recall (shifted copies flagged) | **80.5%**: inclination 94.3%, mean motion 66.6% (small shifts 40%, large 92%) |
+| False-positive rate (untouched held-out objects flagged) | **1.03%** |
+| Precision, if 5% of objects were anomalous | **0.80** |
+| Flagged share of the catalog | **1.01%** (live traffic, 15 minutes: 0.9-1.6%) |
+| Training time | 24 s from `kubectl create job` to a registered version, on a Spot node already running (99 s for a later run that waited for a new one) |
+| Release | 131 s from the release request to model 1 serving on 3 of 3 pods (signature, pin commit, sync) |
+| Scoring latency, live | p99 95 ms per lookup (SLO 200 ms); the API waits at most 150 ms and serves the position without a score after that |
+| The API | 0 5xx in 23,296 requests over the two hours of drills; 1 lookup error in the last hour |
+
+| Drill | What happened | Detected / stopped |
+|---|---|---|
+| `bad-model`: columns shuffled before training | The gate refused it: false-positive rate **13.05%** (limit 2%, champion 1.03% + 0.5). Its recall, 87.7%, looked better than the good model's | Refused at training |
+| `bad-model`, forced past the gate (override with a reason, in Git) | The canary on 1 of 3 pods flagged **10.9 points** more objects than the stable model (limit 5). `flagged-share-delta` failed twice and aborted the rollout; errors (0) and p99 (90 ms) passed. A revert in Git put model 1 back on all pods in 15 s | Aborted **136 s** after the pin |
+| `tamper` A: payload appended to the model file in S3 | A new scorer pod refused it (`digest`); the other two kept the verified model. Restored from S3's versions | Refused in **18 s**, page at **90 s**, healed 28 s after the restore |
+| `tamper` B: changed model and a manifest rewritten to match | Refused for `pin` (Git's hash) and `signature` (`Bundle message digest mismatch`) | Refused in **22 s**, page at **105 s**, healed in 61 s |
+| `drift`: 3,000 real objects replayed with inclination +25 degrees | Inclination PSI 0.037 → 1.79. `OrbitWatchModelDrift` fired for `inclination` and `d_inclination_launch`; `OrbitWatchAnomalyRateSpike` too, since the model flagged 95% of them | Alert at **372 s** (5 of those minutes are its `for:`), resolved 910 s after the replay stopped |
+| MLflow restart (not planned) | MLflow's SQLite database is on an emptyDir, so the registry was empty. `scripts/mlflow-restore.sh` registered version 1 again from its manifest in S3 and set the champion alias to the version Git pins | Restored in about 90 s; serving was never affected |
+
+**Thresholds**, with the reasons in the code ([gate](ml/orbitwatch_ml/gate.py), [canary](deploy/helm/orbitwatch-anomaly/values.yaml),
+[alerts](deploy/helm/monitoring/values.yaml)):
+
+| Check | Limit | Why |
+|---|---|---|
+| Gate: recall | ≥ 0.70 | Ten points under what the model does; below it, mean-motion detection has collapsed |
+| Gate: false-positive rate | ≤ 0.02 | Twice the 1% the threshold is built for. The broken model scores 13% |
+| Gate: vs. the champion | recall ≥ champion - 0.03, FPR ≤ champion + 0.005 | About 3 times the seed's noise. The champion is evaluated again on the same objects; if it can't be, the gate refuses |
+| Canary: flagged share | within 5 points of the stable version, on ≥ 100 scored objects each | Noise is about 1 point on 200 objects. Too few objects is "inconclusive", never a pass |
+| Canary: errors, latency | ≤ 1% 5xx, p99 ≤ 200 ms | The scorer's SLO |
+| Drift | PSI > 0.25 on ≥ 300 distinct objects, 5 minutes | The usual "population shifted" line; normal traffic measured 0.006 to 0.12 |
+| Rate spike | flagged share 5 points over expected, 10 minutes | A few real manoeuvres move it by a fraction of a point |
+
+#### Threat model
+What the model's supply chain defends against, and what proves it:
+
+| Threat | Control | Tested by |
+|---|---|---|
+| Someone changes the model file in S3 | Its SHA-256 is in the signed manifest; the scorer checks every file before loading | `tamper` A, unit tests |
+| Someone changes the model and rewrites the manifest to match | Git pins the manifest's hash, and the manifest must carry a Sigstore signature from `model-release.yml` on `main` | `tamper` B, unit tests |
+| A model file that runs code when loaded (pickle RCE) | skops with an allowlist of types; pickle is never loaded; anything outside the list is refused (`untrusted`) | unit tests |
+| A signature from another workflow or another repo | The scorer accepts exactly one identity and issuer; the release run self-tests that another workflow's identity is refused | `model-release.yml` self-test |
+| A bad model (bug, poisoned data) released on purpose or by mistake | The gate, then the canary's flagged-share check against the stable version | `bad-model` |
+| A compromised CI role | It can read models and write only `*/serving/manifest.sigstore.json`; it can't change a model or a manifest, and a bundle it forges fails the identity check | IAM policy in `terraform/platform/ml.tf` |
+| A compromised training Job or MLflow | Neither can sign. The Job can only read `data/`; MLflow can write `mlflow/`, which the scorer then refuses. A release needs a commit on `main` | `tamper` (same effect as MLflow writing) |
+| Vulnerable dependencies | Hash-locked requirements for Linux (`scripts/ml-lock.sh`), pip-audit on all three locks, Trivy on both images, every Action pinned by SHA | CI |
+| Bad data upstream (CelesTrak) | Size and format checks in the data job, PSI drift and rate-spike alerts; the model would flag a bad element set, not rule it out | `drift` |
+| Secrets in MLflow | There are none to leak: public orbit data, hyperparameters and metrics only. MLflow is ClusterIP only, its NetworkPolicy admits only the ML jobs, and people reach it with `kubectl port-forward` | `p6.sh ui` |
+
+**Why MLflow runs on SQLite and not RDS.** MLflow's database is SQLite on an emptyDir: no PersistentVolume, no database
+to pay for between sessions. That is safe here because the registry is derived data. Every version's model, card,
+metrics, gate decision and signed manifest are in S3, versioned, and the scorer never asks MLflow anything: it reads the
+artifact Git pins. When MLflow restarts, `scripts/mlflow-restore.sh` registers every version again from the manifests
+and points `champion` at the version Git pins (it happened once in this run, and worked). What is lost is run history of
+crashed runs and the original run IDs. For a team, the change is `--backend-store-uri` to RDS for PostgreSQL (or Aurora
+Serverless v2) with IAM authentication, automated backups and Multi-AZ, plus two MLflow replicas; about $15-30 a month
+more, and the restore script becomes a disaster-recovery tool instead of a routine one.
+
+| Check | Result |
+|---|---|
+| Platform | Plan 170 to add, 0 to change, 0 to destroy (phase 5's 140 plus `ml.tf`); applied in 18 min 11 s |
+| Model bucket | KMS key of its own, versioned, public access blocked, TLS only, lifecycle (snapshots 7 days, old model copies 30 days). Four Pod Identities, each limited to its prefixes: MLflow `mlflow/`, training reads `data/`, the data job `data/`, the scorer reads both |
+| CelesTrak | The `active` group is downloaded at most once a day with If-Modified-Since (HTTP 200 in 0.9 s); never from a request |
+| CI | 67 ML tests, 47 app tests, 45 Kyverno policy tests, 36 alert rules with promtool tests (6 new alerts), pip-audit and Trivy clean, Checkov 0 failed. `ml-ci`, `model-release` and `terraform-ci` green |
+| No PersistentVolumes | `kubectl get pvc -A`: none |
+
+| Evidence | Shows |
+|---|---|
+| [45-mlflow-runs](docs/screenshots/45-mlflow-runs.png) | MLflow: the training runs with their metrics |
+| [46-mlflow-registry](docs/screenshots/46-mlflow-registry.png) | The registry: versions, gate tags and the champion alias |
+| [47-quality-gate](docs/screenshots/47-quality-gate.png) | A training Job's log: the gate's decision, line by line |
+| [48-model-canary](docs/screenshots/48-model-canary.png) | Argo Rollouts: the analysis of the bad-model canary |
+| [49-bad-model-refused](docs/screenshots/49-bad-model-refused.png) | The gate refusing the shuffled-columns model, and the canary aborted on `flagged-share-delta` |
+| [50-tamper-refused](docs/screenshots/50-tamper-refused.png) | The scorer refusing the tampered artifact, with the reasons |
+| [51-grafana-model-dashboard](docs/screenshots/51-grafana-model-dashboard.png) | Grafana's model dashboard: versions, flagged share, PSI, latency |
+| [52-drift-alert](docs/screenshots/52-drift-alert.png) | `OrbitWatchModelDrift` firing during the replay |
+| [53-api-anomaly](docs/screenshots/53-api-anomaly.png) | An HTTPS position with its `anomaly` field |
+
 ## SLOs and alerts
 
 | SLO | Target over 30 days | Error budget | Measured as |
@@ -370,8 +475,13 @@ new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Ar
 `scripts/p3.sh` lists the release, secret rotation, policy and network tests; `scripts/p4.sh` lists the monitoring steps
 (catalog cache, metrics and logs, alert test, UIs).
 
-Teardown: `bash scripts/p5.sh down`. It stops any running FIS experiment, then does what `p4.sh down` does: it removes the app first, so the controllers delete the load balancer and DNS
-records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and checks for orphans. The domain and its zone stay.
+The model: `scripts/p6.sh` runs `data`, `train`, `promote` (a commit that asks `model-release.yml` to sign and pin the
+model), and the drills `bad-model`, `tamper` and `drift`. `scripts/mlflow-restore.sh` rebuilds MLflow's registry from S3.
+
+Teardown: `bash scripts/p6.sh down`. It stops any running FIS experiment, removes the ML Applications and then the app,
+so the controllers delete the load balancer and DNS records, then Kyverno and Karpenter's nodes, then runs `terraform
+destroy` (which empties the versioned model bucket) and checks for orphans, the model bucket, ECR repositories, keys and
+roles included. The domain and its zone stay.
 
 ## Issues hit and fixes
 
@@ -411,9 +521,18 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | ShellCheck flagged `cmd \| grep -q` under `pipefail` 9 times (SC2337) | `grep -q` exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a match into a failure | Used `grep -q ... <<< "$(cmd)"` |
 | Phase 5 teardown, the rerun stopped at step 1: kubectl had no cluster to reach | The first run had already deleted the EKS cluster before the destroy failed | `teardown.sh` asks EKS first and skips the kubectl steps when the cluster is gone; any other error, such as an expired login, still stops it |
 | Phase 5 teardown: `terraform destroy` failed with `DependencyViolation` on two private subnets and the node security group | Two network interfaces the VPC CNI had attached to Spot nodes from game day 2 stayed behind, detached, after Karpenter terminated the nodes. Nothing deletes those | Deleted them (both tagged for this cluster, owner `amazon-vpc-cni`), then reran. `teardown.sh` now waits for Karpenter's instances to terminate and deletes such interfaces, and if the destroy still fails it cleans up once more and retries. The leftovers check lists them too |
+| Phase 6 model: shifted copies were flagged no more often than untouched objects (recall 1.1% at 1.1% FPR) | On orbit values alone, a satellite moved 5 degrees lands where other satellites already fly | Features relative to the object's own launch (deviation from its siblings' median): recall 80%, FPR 1%. The experiments are in `ml/orbitwatch_ml/features.py` |
+| Phase 6 restore: MLflow refused to register a version from another run's artifacts | `create_model_version` only accepts a source inside the run it names | `restore.py` copies each version's files, byte for byte, into a new run; same digests, same signed manifest. Later fixed to skip the duplicate manifests that copy creates and to follow renumbering |
+| Phase 6 Checkov `CKV_AWS_300` on the model bucket | The abort-incomplete-uploads rule was per prefix | One rule for the whole bucket |
+| Phase 6 `ml-ci` would fail on `main` while the platform is down (found before the first run) | Its push permission comes with the platform, so ECR answers AccessDenied, not RepositoryNotFound | Both mean "platform is down": a warning, built and scanned only |
+| Phase 6 MLflow was OOMKilled at its 1 GiB limit, again and again | MLflow 3.18 starts a job executor: eight worker processes of about 240 MiB for GenAI features this project doesn't use (1.9 GiB measured) | `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: about 370 MiB. `p6.sh gitops` now waits for MLflow itself, because Argo CD had reported Healthy before the Deployment had a status |
+| Phase 6 first model release: signed and verified, but never pinned | A Python one-liner in the step's summary had escaped quotes that YAML passed through, so the step failed after the upload | The summary is written with `jq`; `promote` reruns a half-finished release with `workflow_dispatch` |
+| Phase 6 the champion alias was "set", but MLflow had answered "version 1 not found" | A change to the ML pods' environment also restarted MLflow, whose registry is on an emptyDir; the runner didn't check MLflow's answer | Ran `scripts/mlflow-restore.sh` (registry back, champion → 1). The runner now stops on an MLflow error and names the restore script |
 
 ## Cost
 
 About $9–13 per day while the cluster is up: EKS control plane ($0.10/h), NAT gateway, load balancer, Spot app nodes and
 three t3.medium system nodes. The third node came with monitoring in phase 4 and adds about $1 per day. Torn down between
 sessions. The phase 5 FIS experiment cost about 20 cents ($0.10 per action-minute); an idle template costs nothing.
+Phase 6 adds little: the model bucket's KMS key (about $1 a month, prorated, and deleted at teardown), a few MB of S3,
+and training runs of under a minute on Spot. MLflow and the scorer fit on the existing nodes.
