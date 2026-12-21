@@ -1,0 +1,6 @@
+# Tests and lint in CI: both images' dependencies plus the tools. Lock: requirements-dev.txt.
+-r requirements-ml.in
+-r requirements-anomaly.in
+pytest==9.2.0
+ruff==0.17.8
+pip-audit==2.10.1

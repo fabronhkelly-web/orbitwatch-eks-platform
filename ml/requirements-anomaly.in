@@ -1,0 +1,12 @@
+# The scorer (image orbitwatch-anomaly). No MLflow: it reads the signed artifact from S3.
+# Lock file: requirements-anomaly.txt (scripts/ml-lock.sh).
+scikit-learn==1.10.0
+numpy==2.5.5
+scipy==1.18.1
+skops==0.16.0
+sigstore==4.6.0
+fastapi==0.168.3
+uvicorn==0.58.0
+prometheus-client==0.27.0
+boto3==1.45.5
+httpx==0.29.0

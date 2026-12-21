@@ -1,0 +1,26 @@
+# orbitwatch-anomaly: the scorer. No MLflow and no pickle loader in the path: it reads the
+# signed artifact straight from S3 and verifies it (orbitwatch_ml/artifact.py).
+# Base pinned by digest; every Python package pinned with hashes (requirements-anomaly.txt).
+FROM python:3.12.16-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HOME=/tmp \
+    XDG_CACHE_HOME=/tmp/cache \
+    XDG_DATA_HOME=/tmp/data
+
+WORKDIR /app
+COPY requirements-anomaly.txt .
+RUN pip install --require-hashes --no-deps -r requirements-anomaly.txt
+
+COPY orbitwatch_ml/ orbitwatch_ml/
+COPY orbitwatch_anomaly/ orbitwatch_anomaly/
+
+RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin app
+USER 10001
+
+EXPOSE 8080
+HEALTHCHECK NONE
+CMD ["uvicorn", "orbitwatch_anomaly.main:app", "--host", "0.0.0.0", "--port", "8080", "--no-access-log"]
