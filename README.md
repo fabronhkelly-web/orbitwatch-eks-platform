@@ -393,6 +393,7 @@ more, and the restore script becomes a disaster-recovery tool instead of a routi
 | CelesTrak | The `active` group is downloaded at most once a day with If-Modified-Since (HTTP 200 in 0.9 s); never from a request |
 | CI | 67 ML tests, 47 app tests, 45 Kyverno policy tests, 36 alert rules with promtool tests (6 new alerts), pip-audit and Trivy clean, Checkov 0 failed. `ml-ci`, `model-release` and `terraform-ci` green |
 | No PersistentVolumes | `kubectl get pvc -A`: none |
+| Teardown | One run of `bash scripts/p6.sh down`: the ML Applications first, then the app, then `terraform destroy` of all 170 resources, the versioned model bucket emptied with them. A check afterwards: empty Terraform state, and no VPC, NAT gateway, Elastic IP, load balancer, target group, EBS volume, network interface, instance, EKS cluster, model bucket, ECR repository, KMS alias, log group, secret, SNS topic or FIS template left. Of the CI role's policies only the bootstrap's `ecr-push-orbitwatch` remains; the hosted zone holds only its NS and SOA records; the bootstrap stack stays |
 
 | Evidence | Shows |
 |---|---|
@@ -405,6 +406,7 @@ more, and the restore script becomes a disaster-recovery tool instead of a routi
 | [51-grafana-model-dashboard](docs/screenshots/51-grafana-model-dashboard.png) | Grafana's model dashboard: versions, flagged share, PSI, latency |
 | [52-drift-alert](docs/screenshots/52-drift-alert.png) | `OrbitWatchModelDrift` firing during the replay |
 | [53-api-anomaly](docs/screenshots/53-api-anomaly.png) | An HTTPS position with its `anomaly` field |
+| [54-teardown](docs/screenshots/54-teardown.png) | The end of the teardown: the ML leftovers lists empty, the CI role back to its bootstrap policy, and `Done` |
 
 ## SLOs and alerts
 
