@@ -39,6 +39,9 @@ else
 echo "1/4 Removing the app"
 # The Argo CD Application goes first (cascade), or selfHeal would re-create what we delete
 if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
+  # Phase 6: the scorer and the ML jobs live in the app's namespace; they go before it
+  kubectl -n argocd delete application orbitwatch-anomaly --ignore-not-found --wait=true --timeout=300s
+  kubectl -n argocd delete application orbitwatch-ml --ignore-not-found --wait=true --timeout=180s
   kubectl -n argocd delete application orbitwatch-monitoring --ignore-not-found --wait=true --timeout=180s
   kubectl -n argocd delete application orbitwatch --ignore-not-found --wait=true --timeout=300s
 fi
@@ -105,6 +108,14 @@ if ! terraform -chdir=terraform/platform destroy; then
   delete_leftover_enis
   terraform -chdir=terraform/platform destroy
 fi
+
+# The model bucket is versioned; force_destroy removed every version with it. Check, because a
+# bucket left behind keeps its objects (and costs) after the stack is gone
+ML_BUCKET="orbitwatch-mlflow-$(aws sts get-caller-identity --query Account --output text | tr -d '\r')"
+if aws s3api head-bucket --bucket "$ML_BUCKET" >/dev/null 2>&1; then
+  echo "The model bucket still exists after the destroy: empty it (every version) and delete it by hand"; exit 1
+fi
+echo "   model bucket: gone"
 
 echo "4/4 Checking for orphaned instances"
 aws ec2 describe-instances \
