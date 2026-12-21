@@ -130,10 +130,18 @@ if reason:
 open(path, "w", newline="\n").write(json.dumps(req, indent=2) + "\n")
 PY
   c "cat $REQUEST"
-  git add "$REQUEST"
-  commit_push "$REQUEST" "Request model release $1$([ "$4" = true ] && echo ' (gate overridden: bad-model drill)')"
-  REQ_COMMIT=$(git rev-parse HEAD)
-  wait_run model-release push "$REQ_COMMIT"
+  if git diff --quiet -- "$REQUEST" && git ls-files --error-unmatch "$REQUEST" > /dev/null 2>&1; then
+    # Already requested (a release run that failed half way): run the workflow again on it
+    echo "This request is already on main: running model-release again"
+    REQ_COMMIT=$(git log -1 --format=%H -- "$REQUEST")
+    c "gh workflow run model-release --ref main" || die "could not start model-release"
+    wait_run model-release workflow_dispatch "$(git rev-parse HEAD)"
+  else
+    git add "$REQUEST"
+    commit_push "$REQUEST" "Request model release $1$([ "$4" = true ] && echo ' (gate overridden: bad-model drill)')"
+    REQ_COMMIT=$(git rev-parse HEAD)
+    wait_run model-release push "$REQ_COMMIT"
+  fi
   sync_main
   PIN_COMMIT=$(git log -1 --format=%H --grep="^Release model $1 " -- "$SC_VALUES")
   [ "$(pinned version)" = "$1" ] || die "the workflow did not pin version $1"

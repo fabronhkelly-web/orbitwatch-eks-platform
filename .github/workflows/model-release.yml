@@ -87,12 +87,12 @@ jobs:
       - name: Upload the signature next to the manifest
         id: upload
         run: |
-          KEY="mlflow/$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["serving_path"])' "${REQUEST}")/manifest.sigstore.json"
+          KEY="mlflow/$(jq -r .serving_path "${REQUEST}")/manifest.sigstore.json"
           aws s3 cp --only-show-errors "${WORK}/manifest.sigstore.json" "s3://${BUCKET}/${KEY}"
           echo "signed=true" >> "$GITHUB_OUTPUT"
           {
             echo "### Model release signed"
-            python -c 'import json,sys; r=json.load(open(sys.argv[1])); print(f"Version **{r[\"model_version\"]}**, manifest `{r[\"manifest_sha256\"]}`, gate override: {r.get(\"override_gate\", False)}")' "${REQUEST}"
+            echo "Version **$(jq -r .model_version "${REQUEST}")**, manifest \`$(jq -r .manifest_sha256 "${REQUEST}")\`, gate override: $(jq -r '.override_gate // false' "${REQUEST}")"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The release itself: the pin in the scorer chart. Argo CD rolls it out as a canary.
