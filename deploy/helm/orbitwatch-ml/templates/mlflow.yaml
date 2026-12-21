@@ -45,6 +45,10 @@ spec:
             - --allowed-hosts={{ .Values.mlflow.allowedHosts }}
           env:
             {{- include "orbitwatch-ml.env" . | nindent 12 }}
+            # MLflow 3.x also starts a job executor (8 huey worker processes, ~240 MiB each) for
+            # GenAI features this project doesn't use: 1.9 GiB in all, OOMKilled at the 1 GiB
+            # limit. Without it the server needs ~370 MiB
+            - { name: MLFLOW_SERVER_ENABLE_JOB_EXECUTION, value: "false" }
           ports:
             - { name: http, containerPort: {{ .Values.mlflow.port }} }
           resources:

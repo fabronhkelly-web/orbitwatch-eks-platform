@@ -219,6 +219,8 @@ gitops)
   T0=$(date +%s)
   apply_ml_apps
   wait_app orbitwatch-ml 600 || die "orbitwatch-ml is $APP_STATE"
+  # Argo CD can report Healthy before the Deployment has a status: wait for MLflow itself
+  kubectl -n orbitwatch rollout status deploy/mlflow --timeout=300s || die "MLflow did not become ready"
   if ! has_creds orbitwatch mlflow; then
     echo "MLflow started before its Pod Identity association: restarting it"
     kubectl -n orbitwatch rollout restart deploy/mlflow > /dev/null
@@ -227,7 +229,7 @@ gitops)
   fi
   wait_app orbitwatch-anomaly 600 || die "orbitwatch-anomaly is $APP_STATE"
   c "kubectl -n argocd get applications"
-  c "kubectl -n orbitwatch get deploy/mlflow svc/mlflow cronjob networkpolicy"
+  c "kubectl -n orbitwatch get deploy,svc,cronjob,networkpolicy"
   c "kubectl get pvc -A" # expected: none (SQLite on an emptyDir)
   [ -n "$(pinned version)" ] || echo "No model pinned: the scorer is not deployed yet, and the API answers \"anomaly\": {\"status\": \"unavailable\"}. Next: data, train, promote"
   ok "MLflow and the jobs are Synced and Healthy in $(since "$T0")"
