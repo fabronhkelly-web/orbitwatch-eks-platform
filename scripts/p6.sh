@@ -267,7 +267,7 @@ steady)
   c "kubectl argo rollouts get rollout orbitwatch-anomaly -n orbitwatch | head -20"
   in_cluster http://orbitwatch-anomaly/readyz; echo
   echo "Verified models loaded: $(prom 'sum(orbitwatch_anomaly_model_loaded{namespace="orbitwatch"})') of $(aro '{.spec.replicas}'), refused: $(prom 'sum(orbitwatch_anomaly_model_refused{namespace="orbitwatch"})')"
-  echo "Flagged share (15 min): $(prom 'round(sum(orbitwatch_anomaly:flagged_share:ratio_rate15m), 0.0001)'), largest PSI: $(prom 'round(max(orbitwatch_anomaly_feature_psi{namespace="orbitwatch"}), 0.001)')"
+  echo "Flagged share of model $(pinned version) (15 min): $(prom "round(orbitwatch_anomaly:flagged_share:ratio_rate15m{model_version=\"$(pinned version)\"}, 0.0001)"), largest PSI: $(prom 'round(max(orbitwatch_anomaly_feature_psi{namespace="orbitwatch"}), 0.001)')"
   scorer_whole || die "the scorer is not whole"
   ok "Steady, and model $(pinned version) serves on every scorer pod"
   ;;
