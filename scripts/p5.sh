@@ -448,6 +448,7 @@ down)
   c "aws fis list-experiment-templates --query \"experimentTemplates[?tags.Project=='orbitwatch-eks-platform'].id\" --output text"
   c "aws fis list-experiments --query \"experiments[?state.status=='pending' || state.status=='initiating' || state.status=='running'].id\" --output text"
   c "aws iam list-roles --query \"Roles[?starts_with(RoleName,'orbitwatch-fis')].RoleName\" --output text"
+  c "aws ec2 describe-network-interfaces --filters Name=tag:cluster.k8s.amazonaws.com/name,Values=orbitwatch --query 'NetworkInterfaces[].[NetworkInterfaceId,Status]' --output text"
   c "aws logs describe-log-groups --query \"logGroups[?contains(logGroupName,'orbitwatch')].logGroupName\" --output text"
   c "git grep -nE 'blockCelesTrak: true|FAULT_LATENCY_MS: \"[1-9]|# game day 3' -- deploy k8s || echo 'no fault left in Git'"
   ok "Done"

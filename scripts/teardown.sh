@@ -5,6 +5,22 @@
 # The bootstrap stack (state bucket, OIDC role) is kept: it costs ~nothing.
 set -euo pipefail
 
+# Network interfaces the VPC CNI attached to nodes can stay behind, detached ("available"), after
+# their instance is terminated. Nothing deletes them, and they block the subnets and the node
+# security group, so terraform destroy fails with DependencyViolation (phase 5 teardown: two,
+# from Spot nodes Karpenter launched during game day 2). Only this cluster's CNI interfaces
+# that are not attached to anything are deleted.
+delete_leftover_enis() {
+  local ids id
+  ids=$(aws ec2 describe-network-interfaces \
+    --filters Name=tag:cluster.k8s.amazonaws.com/name,Values=orbitwatch Name=tag:eks:eni:owner,Values=amazon-vpc-cni Name=status,Values=available \
+    --query 'NetworkInterfaces[].NetworkInterfaceId' --output text | tr -d '\r')
+  for id in $ids; do
+    echo "   deleting network interface $id, left by the VPC CNI on a terminated node"
+    aws ec2 delete-network-interface --network-interface-id "$id"
+  done
+}
+
 echo "1/4 Removing the app"
 # The Argo CD Application goes first (cascade), or selfHeal would re-create what we delete
 if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
@@ -53,9 +69,26 @@ for _ in $(seq 1 60); do
   echo "   waiting for ${n} Karpenter node(s)..."; sleep 10
 done
 kubectl delete ec2nodeclasses --all --ignore-not-found
+# The Node objects go before the instances finish terminating, and only then are the CNI's
+# interfaces detached. Wait for the instances, then clean up.
+for i in $(seq 1 31); do
+  n=$(aws ec2 describe-instances \
+    --filters Name=tag:eks:eks-cluster-name,Values=orbitwatch Name=tag-key,Values=karpenter.sh/nodepool Name=instance-state-name,Values=pending,running,stopping,stopped,shutting-down \
+    --query 'length(Reservations[].Instances[])' --output text | tr -d '\r')
+  [ "$n" = 0 ] && break
+  [ "$i" = 31 ] && { echo "Karpenter instances still not terminated after 5 minutes: check EC2"; exit 1; }
+  echo "   waiting for ${n} Karpenter instance(s) to terminate..."; sleep 10
+done
+delete_leftover_enis
 
 echo "3/4 terraform destroy (about 15 minutes)"
-terraform -chdir=terraform/platform destroy
+# The system nodes are terminated during the destroy itself, so their interfaces can only be
+# cleaned up after it fails on them: then clean up and try once more.
+if ! terraform -chdir=terraform/platform destroy; then
+  echo "   destroy failed: removing leftover network interfaces, then trying once more"
+  delete_leftover_enis
+  terraform -chdir=terraform/platform destroy
+fi
 
 echo "4/4 Checking for orphaned instances"
 aws ec2 describe-instances \

@@ -405,6 +405,7 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | The game day runner first printed 0 load balancer 5xx for game day 2 | CloudWatch had not yet published that minute | It waits for a later data point now; the real count was 10 |
 | `scripts/timeline.sh` stopped on some Kubernetes events | Events about a whole cluster have no object name | Read them without one; a test covers it |
 | ShellCheck flagged `cmd \| grep -q` under `pipefail` 9 times (SC2337) | `grep -q` exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a match into a failure | Used `grep -q ... <<< "$(cmd)"` |
+| Phase 5 teardown: `terraform destroy` failed with `DependencyViolation` on two private subnets and the node security group | Two network interfaces the VPC CNI had attached to Spot nodes from game day 2 stayed behind, detached, after Karpenter terminated the nodes. Nothing deletes those | Deleted them (both tagged for this cluster, owner `amazon-vpc-cni`), then reran. `teardown.sh` now waits for Karpenter's instances to terminate and deletes such interfaces, and if the destroy still fails it cleans up once more and retries. The leftovers check lists them too |
 
 ## Cost
 
