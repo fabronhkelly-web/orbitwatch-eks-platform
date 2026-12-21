@@ -11,9 +11,9 @@ region: us-east-1
 # has checked the digests and signed the manifest: a model release is a Git commit, like an image
 # release. Empty: no model released yet, and nothing but the ServiceAccount is deployed.
 model:
-  version: "1"
-  path: "1/dce9afa9fb1c418fa108a94fbe498571/artifacts/serving"
-  manifestSha256: "b227ff9a5b2a82a2d000673e56e0264d6d9b0afe8d8b5aaf68acf7392ef00e51"
+  version: "2"
+  path: "1/26074739ed5d4e94ab12b83807759714/artifacts/serving"
+  manifestSha256: "4c771ab87f00400f5eabf8e63b2dae93b74d44d462dae8662335a17f2a4e5465"
 
 # Who may sign a model manifest. The scorer refuses a manifest signed by anyone else
 signer:
