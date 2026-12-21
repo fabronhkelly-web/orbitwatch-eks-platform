@@ -21,6 +21,21 @@ delete_leftover_enis() {
   done
 }
 
+# A rerun after a destroy that stopped halfway finds no cluster: then kubectl has nothing to
+# reach, and steps 1 and 2 are skipped. Any other error (an expired login) stops here, so a
+# cluster that still exists is never skipped by mistake.
+if STATUS=$(aws eks describe-cluster --name orbitwatch --query cluster.status --output text 2>&1); then
+  STATUS=$(tr -d '\r' <<< "$STATUS")
+elif grep -q ResourceNotFoundException <<< "$STATUS"; then
+  STATUS=GONE
+else
+  echo "Can't tell whether the cluster exists: $STATUS"; exit 1
+fi
+
+if [ "$STATUS" != ACTIVE ]; then
+  echo "1/4 and 2/4 skipped: the EKS cluster is ${STATUS}, so there is nothing for kubectl to remove."
+  echo "   Load balancers, DNS records or Karpenter instances it left are reported by the checks at the end"
+else
 echo "1/4 Removing the app"
 # The Argo CD Application goes first (cascade), or selfHeal would re-create what we delete
 if kubectl get crd applications.argoproj.io >/dev/null 2>&1; then
@@ -69,6 +84,7 @@ for _ in $(seq 1 60); do
   echo "   waiting for ${n} Karpenter node(s)..."; sleep 10
 done
 kubectl delete ec2nodeclasses --all --ignore-not-found
+fi
 # The Node objects go before the instances finish terminating, and only then are the CNI's
 # interfaces detached. Wait for the instances, then clean up.
 for i in $(seq 1 31); do
