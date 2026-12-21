@@ -5,7 +5,8 @@ Endpoints
   GET /readyz                       readiness: the satellite catalog is loaded
   GET /metrics                      Prometheus metrics
   GET /satellites                   catalog list
-  GET /satellites/{id}/position     where a satellite is now (or at ?at=ISO-8601)
+  GET /satellites/{id}/position     where a satellite is now (or at ?at=ISO-8601), and its anomaly
+                                    score from orbitwatch-anomaly (status "unavailable" if it can't say)
   GET /conjunctions                 pairs that come within ?threshold_km in the next ?hours
   POST /admin/refresh               re-read the cached catalog file now (needs the X-API-Key header)
 
@@ -34,7 +35,7 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 from prometheus_client import CONTENT_TYPE_LATEST, Counter, Gauge, Histogram, generate_latest
 from starlette.routing import Match
 
-from . import RELEASE, logs
+from . import RELEASE, anomaly, logs
 from .catalog import Catalog
 
 logs.setup()
@@ -55,6 +56,7 @@ CONJUNCTIONS = Counter("orbitwatch_conjunctions_found_total", "Close approaches 
 BUILD = Gauge("orbitwatch_build_info", "Build information", ["version"])
 
 catalog = Catalog()
+scorer = anomaly.Client()
 
 
 @asynccontextmanager
@@ -151,7 +153,7 @@ def position(norad_id: int, at: datetime | None = None):
     pos = catalog.position(norad_id, when)
     if pos is None:
         raise HTTPException(404, f"satellite {norad_id} not in catalog")
-    return pos.__dict__
+    return {**pos.__dict__, "anomaly": scorer.lookup(norad_id)}
 
 
 @app.get("/conjunctions")
