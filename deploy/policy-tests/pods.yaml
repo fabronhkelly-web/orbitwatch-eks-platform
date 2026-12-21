@@ -76,3 +76,31 @@ metadata: { name: bad-no-memory-limit, namespace: orbitwatch }
 spec:
   containers:
     - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: good-ml, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch-ml:d2c462b31150", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: good-anomaly-digest, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch-anomaly:d2c462b31150@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-lookalike-ml, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "111122223333.dkr.ecr.us-east-1.amazonaws.com/orbitwatch-mlflow:3", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }
+---
+apiVersion: v1
+kind: Pod
+metadata: { name: bad-anomaly-other-account, namespace: orbitwatch }
+spec:
+  containers:
+    - { name: c, image: "444455556666.dkr.ecr.eu-west-1.amazonaws.com/orbitwatch-anomaly:1", resources: { requests: { cpu: 10m, memory: 16Mi }, limits: { memory: 32Mi } } }

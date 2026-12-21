@@ -13,17 +13,17 @@ results:
   - policy: restrict-image-sources
     isValidatingPolicy: true
     kind: Pod
-    resources: [good-app, good-app-digest, good-loadgen, bad-latest, bad-latest-digest, bad-no-resources, bad-no-memory-limit]
+    resources: [good-app, good-app-digest, good-loadgen, good-ml, good-anomaly-digest, bad-latest, bad-latest-digest, bad-no-resources, bad-no-memory-limit]
     result: pass
   - policy: restrict-image-sources
     isValidatingPolicy: true
     kind: Pod
-    resources: [bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-tag]
+    resources: [bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-tag, bad-lookalike-ml, bad-anomaly-other-account]
     result: fail
   - policy: disallow-latest-tag
     isValidatingPolicy: true
     kind: Pod
-    resources: [good-app, good-app-digest, good-loadgen, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-resources, bad-no-memory-limit]
+    resources: [good-app, good-app-digest, good-loadgen, good-ml, good-anomaly-digest, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-no-resources, bad-no-memory-limit, bad-lookalike-ml, bad-anomaly-other-account]
     result: pass
   - policy: disallow-latest-tag
     isValidatingPolicy: true
@@ -33,7 +33,7 @@ results:
   - policy: require-requests-limits
     isValidatingPolicy: true
     kind: Pod
-    resources: [good-app, good-app-digest, good-loadgen, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-latest, bad-latest-digest, bad-no-tag]
+    resources: [good-app, good-app-digest, good-loadgen, good-ml, good-anomaly-digest, bad-busybox, bad-lookalike-repo, bad-other-curl, bad-latest, bad-latest-digest, bad-no-tag, bad-lookalike-ml, bad-anomaly-other-account]
     result: pass
   - policy: require-requests-limits
     isValidatingPolicy: true

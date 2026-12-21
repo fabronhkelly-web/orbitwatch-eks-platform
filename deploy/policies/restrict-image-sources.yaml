@@ -1,5 +1,6 @@
 # Signature checks only look at our own registry path. This closes the gap: nothing else runs
-# in the namespace, except the load generator's public image, pinned to one digest.
+# in the namespace, except the load generator's public image, pinned to one digest. Our three
+# repositories: the API (orbitwatch), training and MLflow (orbitwatch-ml), the scorer (orbitwatch-anomaly).
 apiVersion: policies.kyverno.io/v1
 kind: ValidatingPolicy
 metadata:
@@ -28,5 +29,5 @@ spec:
   validations:
     - expression: >-
         variables.allContainers.all(c, c.image == variables.loadgenImage ||
-        c.image.matches('^[0-9]{12}[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/orbitwatch[:@]'))
-      message: only images from the orbitwatch ECR repository (or the pinned load generator) may run here
+        c.image.matches('^[0-9]{12}[.]dkr[.]ecr[.]us-east-1[.]amazonaws[.]com/orbitwatch(-ml|-anomaly)?[:@]'))
+      message: only images from the orbitwatch, orbitwatch-ml and orbitwatch-anomaly ECR repositories (or the pinned load generator) may run here

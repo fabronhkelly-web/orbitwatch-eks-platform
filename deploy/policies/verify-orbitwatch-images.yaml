@@ -1,4 +1,6 @@
-# Our images run only if this repository's app-ci workflow signed them on main.
+# Our images run only if this repository's CI signed them on main: the API image by app-ci,
+# the ML images (orbitwatch-ml, orbitwatch-anomaly) by ml-ci. Each workflow can vouch only for
+# its own images, so a change to ml-ci can't produce an API image that runs, and the reverse.
 # cosign keyless: the certificate names the workflow, Rekor proves when it signed. The
 # signatures are OCI referrers of the image in ECR; Kyverno looks them up there by itself.
 # Kyverno 1.20 dropped ClusterPolicy/verifyImages; this is its successor.
@@ -40,8 +42,19 @@ spec:
         ctlog:
           url: https://rekor.sigstore.dev
           insecureIgnoreTlog: false
+    - name: mlci
+      cosign:
+        keyless:
+          identities:
+            - issuer: https://token.actions.githubusercontent.com
+              subjectRegExp: ^https://github\.com/fabronhkelly-web/orbitwatch-eks-platform/\.github/workflows/ml-ci\.yml@refs/heads/main$
+        ctlog:
+          url: https://rekor.sigstore.dev
+          insecureIgnoreTlog: false
   validations:
     - expression: >-
         (images.containers + images.?initContainers.orValue([]) + images.?ephemeralContainers.orValue([]))
-        .all(image, verifyImageSignatures(image, [attestors.appci]) > 0)
-      message: image is not signed by this repository's app-ci workflow on main
+        .all(image, image.matches('/orbitwatch-(ml|anomaly)[:@]')
+          ? verifyImageSignatures(image, [attestors.mlci]) > 0
+          : verifyImageSignatures(image, [attestors.appci]) > 0)
+      message: image is not signed by this repository's CI on main (app-ci for the API, ml-ci for the ML images)
