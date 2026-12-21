@@ -284,6 +284,7 @@ TTD, TTM and TTR count from the moment the fault took effect. What the misses we
 | Incident timelines | `scripts/timeline.sh` merged Prometheus alert history, Alertmanager's log, Kubernetes events, Argo Rollouts, Karpenter and the job's logs: 53 to 325 rows per scenario, account ID masked |
 | CI | 38 app tests, 6 timeline tests, the alert-rule tests (with the new `OrbitWatchPolicyDenied`) and 33 Kyverno policy tests pass. Checkov: 0 failed. ShellCheck and actionlint clean |
 | FIS | One experiment, one instance, a 2-minute warning, about 20 cents. Its IAM role can only send interruptions to instances tagged `karpenter.sh/nodepool=apps`, and only FIS in this account can use it. The template is destroyed at teardown |
+| Teardown | The first run stopped at `terraform destroy` with all but 4 of the 140 resources gone: two network interfaces left by the VPC CNI blocked two private subnets and the node security group (see [Issues](#issues-hit-and-fixes)). After deleting them, and making the teardown skip its kubectl steps once the cluster is gone, a rerun destroyed the last 4. A check afterwards: empty Terraform state, and no VPC, subnets, NAT gateways, Elastic IPs, load balancers, target groups, volumes, network interfaces, instances, FIS templates or experiments, log groups, SNS topics or secrets left. The hosted zone holds only its NS and SOA records; the bootstrap stack stays |
 
 | Evidence | Shows |
 |---|---|
@@ -293,7 +294,10 @@ TTD, TTM and TTR count from the moment the fault took effect. What the misses we
 | [39-gd4-dependency-outage](docs/screenshots/39-gd4-dependency-outage.png) | The block, the one-line failure log, the alert after 592 s, the app serving its cache, and the revert that didn't sync |
 | [40-gd5-kyverno-denied-alert](docs/screenshots/40-gd5-kyverno-denied-alert.png) | Both deploys refused, the alert after 33 s, and the shell that read the key |
 | [41-gd5-audit-log-query](docs/screenshots/41-gd5-audit-log-query.png) | CloudWatch Logs Insights over the EKS audit log: who, what, when, from where (masked) |
+| [35-gameday-plan](docs/screenshots/35-gameday-plan.png) | The game day results table |
 | [42-timeline](docs/screenshots/42-timeline.png) | The timeline `scripts/timeline.sh` built for scenario 5 |
+| [43-postmortem](docs/screenshots/43-postmortem.png) | The scenario 5 postmortem |
+| [44-teardown](docs/screenshots/44-teardown.png) | The teardown rerun and the empty leftovers lists |
 
 The screenshots are taken from the runner's logs and timelines.
 
@@ -405,6 +409,7 @@ records, then Kyverno and Karpenter's nodes, then runs `terraform destroy` and c
 | The game day runner first printed 0 load balancer 5xx for game day 2 | CloudWatch had not yet published that minute | It waits for a later data point now; the real count was 10 |
 | `scripts/timeline.sh` stopped on some Kubernetes events | Events about a whole cluster have no object name | Read them without one; a test covers it |
 | ShellCheck flagged `cmd \| grep -q` under `pipefail` 9 times (SC2337) | `grep -q` exits at the first match, the writer gets SIGPIPE, and `pipefail` turns a match into a failure | Used `grep -q ... <<< "$(cmd)"` |
+| Phase 5 teardown, the rerun stopped at step 1: kubectl had no cluster to reach | The first run had already deleted the EKS cluster before the destroy failed | `teardown.sh` asks EKS first and skips the kubectl steps when the cluster is gone; any other error, such as an expired login, still stops it |
 | Phase 5 teardown: `terraform destroy` failed with `DependencyViolation` on two private subnets and the node security group | Two network interfaces the VPC CNI had attached to Spot nodes from game day 2 stayed behind, detached, after Karpenter terminated the nodes. Nothing deletes those | Deleted them (both tagged for this cluster, owner `amazon-vpc-cni`), then reran. `teardown.sh` now waits for Karpenter's instances to terminate and deletes such interfaces, and if the destroy still fails it cleans up once more and retries. The leftovers check lists them too |
 
 ## Cost
