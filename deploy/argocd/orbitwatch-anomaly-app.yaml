@@ -1,0 +1,33 @@
+# The model scorer (deploy/helm/orbitwatch-anomaly). Its model is the pin in values.yaml: a model
+# release is a Git commit by .github/workflows/model-release.yml, and Argo CD rolls it out as a canary.
+# Applied by hand once (scripts/p6.sh gitops), after orbitwatch-app.yaml, which creates the namespace.
+# The placeholders are filled in by apply_ml_apps in scripts/p6.sh from the Terraform outputs.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: orbitwatch-anomaly
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io # deleting the Application deletes what it deployed
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/fabronhkelly-web/orbitwatch-eks-platform
+    path: deploy/helm/orbitwatch-anomaly
+    targetRevision: main
+    helm:
+      parameters:
+        - name: image.repository
+          value: ANOMALY_IMAGE_REPOSITORY_PLACEHOLDER # the ECR URL contains the account ID
+        - name: bucket
+          value: ML_BUCKET_PLACEHOLDER # orbitwatch-mlflow-<account ID>
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: orbitwatch
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff: { duration: 10s, factor: 2, maxDuration: 2m }

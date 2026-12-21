@@ -1,0 +1,6 @@
+apiVersion: v2
+name: orbitwatch-ml
+description: MLflow tracking and registry, and the training, data and restore jobs of the orbit-anomaly model
+type: application
+version: 0.1.0
+appVersion: "1"

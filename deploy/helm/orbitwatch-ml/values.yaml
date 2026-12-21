@@ -1,0 +1,39 @@
+# Everything in the orbitwatch namespace, so every pod is under the same Kyverno policies (only
+# signed images from this repository) and the namespace's default-deny NetworkPolicy.
+image:
+  # The registry host contains the AWS account ID: passed by scripts/p6.sh as a Helm parameter
+  repository: orbitwatch-ml
+  # ml-ci.yml rewrites the next line after it signs an image
+  tag: "dev"
+
+# orbitwatch-mlflow-<account ID>, a Helm parameter for the same reason
+bucket: ""
+region: us-east-1
+
+mlflow:
+  port: 5000
+  # Host headers MLflow answers to (its protection against DNS rebinding). The Service name,
+  # and localhost for scripts/p6.sh ui (kubectl port-forward)
+  allowedHosts: "mlflow:5000,mlflow.orbitwatch:5000,mlflow.orbitwatch.svc:5000,mlflow.orbitwatch.svc.cluster.local:5000,localhost:5000,localhost:15000"
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+
+train:
+  # Daily, after the data job has had its chance at the day's `active` snapshot. Every run is
+  # registered; nothing is promoted without scripts/p6.sh promote and the release workflow
+  schedule: "47 4 * * *"
+  resources:
+    requests: { cpu: 500m, memory: 1Gi }
+    limits: { memory: 2Gi } # measured peak on the full catalog: ~700 MiB (MLflow, pandas, the forest)
+  activeDeadlineSeconds: 1200
+  ttlSecondsAfterFinished: 21600 # 6 h: long enough to read the log, then gone
+
+data:
+  # 10 minutes after the API's refresh job (17 */2), so it copies a fresh cache. The `active`
+  # group is downloaded on at most one run a day (orbitwatch_ml/data.py)
+  schedule: "27 */2 * * *"
+  configMap: orbitwatch-tle
+  resources:
+    requests: { cpu: 50m, memory: 128Mi }
+    limits: { memory: 384Mi }

@@ -1,0 +1,91 @@
+# Three jobs, one image:
+#   orbitwatch-ml-data     every 2 hours: copies the API's TLE cache; the `active` group once a day
+#   orbitwatch-ml-train    daily, on a Spot node: train, evaluate, gate, register (never promotes)
+#   orbitwatch-ml-restore  suspended: a template for scripts/mlflow-restore.sh
+# scripts/p6.sh starts them by hand with kubectl create job --from=cronjob/<name>.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: orbitwatch-ml-data
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-ml-data }
+  annotations:
+    {{- include "orbitwatch-ml.skips" . | nindent 4 }}
+    checkov.io/skip3: CKV_K8S_38=Reads the API's TLE ConfigMap through the Kubernetes API; its Role allows get on that one object
+spec:
+  schedule: {{ .Values.data.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    metadata:
+      labels: { app: orbitwatch-ml-data } # kubectl get jobs -l app=orbitwatch-ml-data
+    spec:
+      backoffLimit: 0 # one attempt: asking CelesTrak again at once is what gets a client blocked
+      activeDeadlineSeconds: 300 # above the download timeout (120 s) plus a new node (~60 s)
+      ttlSecondsAfterFinished: 21600
+      template:
+        metadata:
+          labels: { app: orbitwatch-ml-data }
+        spec:
+          restartPolicy: Never
+          serviceAccountName: orbitwatch-ml-data
+          automountServiceAccountToken: true
+          nodeSelector:
+            workload: apps
+          {{- include "orbitwatch-ml.securityContext" . | nindent 10 }}
+          containers:
+            - name: data
+              {{- include "orbitwatch-ml.image" . | nindent 14 }}
+              command: ["python", "-m", "orbitwatch_ml.data"]
+              env:
+                {{- include "orbitwatch-ml.env" . | nindent 16 }}
+                - { name: TLE_CONFIGMAP, value: {{ .Values.data.configMap | quote }} }
+              resources:
+                {{- toYaml .Values.data.resources | nindent 16 }}
+              {{- include "orbitwatch-ml.containerSecurity" . | nindent 14 }}
+              volumeMounts:
+                - { name: tmp, mountPath: /tmp }
+          volumes:
+            - name: tmp
+              emptyDir: { sizeLimit: 128Mi }
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: orbitwatch-ml-train
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-ml-train }
+  annotations:
+    {{- include "orbitwatch-ml.skips" . | nindent 4 }}
+spec:
+  schedule: {{ .Values.train.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 3600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels: { app: orbitwatch-ml-train } # kubectl get jobs -l app=orbitwatch-ml-train
+    spec:
+      {{- include "orbitwatch-ml.trainJob" (dict "root" . "app" "orbitwatch-ml-train" "sa" "orbitwatch-ml-train" "command" (list "python" "-m" "orbitwatch_ml.train")) | nindent 6 }}
+---
+# Never runs by itself (suspend). scripts/mlflow-restore.sh creates a Job from it, with
+# CHAMPION_VERSION set to the version Git pins.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: orbitwatch-ml-restore
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-ml-restore }
+  annotations:
+    {{- include "orbitwatch-ml.skips" . | nindent 4 }}
+spec:
+  schedule: "0 0 1 1 *"
+  suspend: true
+  jobTemplate:
+    metadata:
+      labels: { app: orbitwatch-ml-restore } # kubectl get jobs -l app=orbitwatch-ml-restore
+    spec:
+      {{- include "orbitwatch-ml.trainJob" (dict "root" . "app" "orbitwatch-ml-restore" "sa" "mlflow" "command" (list "python" "-m" "orbitwatch_ml.restore")) | nindent 6 }}

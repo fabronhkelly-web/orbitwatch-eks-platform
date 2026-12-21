@@ -1,0 +1,70 @@
+{{- if .Values.model.version }}
+# The model canary is judged on the model's own metrics, canary pods against stable pods, over
+# the same minutes and the same kind of traffic:
+#   error-ratio         5xx share of the canary's answers
+#   latency-p99         the canary's p99 for /score and /satellites/{id}/anomaly
+#   flagged-share-delta how many percentage points more (or fewer) objects the canary flags than
+#                       the stable version. A model can be fast and error-free and still wrong:
+#                       this is the check that catches it
+# A measurement fails, and the second failed one aborts the rollout: Argo Rollouts scales the
+# canary to 0 and the stable version keeps serving. Too little traffic is "inconclusive", never
+# a pass. Queries mention the rollout's pod hashes, which the ServiceMonitor adds as a label.
+{{- $ns := .Release.Namespace }}
+{{- $c := printf "namespace=\"%s\",rollouts_pod_template_hash=\"{{args.canary-hash}}\"" $ns }}
+{{- $s := printf "namespace=\"%s\",rollouts_pod_template_hash=\"{{args.stable-hash}}\"" $ns }}
+apiVersion: argoproj.io/v1alpha1
+kind: AnalysisTemplate
+metadata:
+  name: model-canary
+  namespace: {{ $ns }}
+spec:
+  args:
+    - name: canary-hash
+    - name: stable-hash
+  metrics:
+    - name: error-ratio
+      interval: 30s
+      count: 4
+      failureLimit: 1
+      inconclusiveLimit: 2
+      successCondition: len(result) == 1 && !isNaN(result[0]) && result[0] <= {{ .Values.analysis.maxErrorRatio }}
+      failureCondition: len(result) == 1 && !isNaN(result[0]) && result[0] > {{ .Values.analysis.maxErrorRatio }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.prometheus }}
+          query: |
+            (sum(rate(orbitwatch_anomaly_requests_total{ {{- $c }},status=~"5.."}[2m])) or vector(0))
+            /
+            sum(rate(orbitwatch_anomaly_requests_total{ {{- $c }}}[2m]))
+    - name: latency-p99
+      interval: 30s
+      count: 4
+      failureLimit: 1
+      inconclusiveLimit: 2
+      successCondition: len(result) == 1 && !isNaN(result[0]) && result[0] <= {{ .Values.analysis.maxP99Seconds }}
+      failureCondition: len(result) == 1 && !isNaN(result[0]) && result[0] > {{ .Values.analysis.maxP99Seconds }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.prometheus }}
+          query: |
+            histogram_quantile(0.99, sum by (le) (rate(orbitwatch_anomaly_request_duration_seconds_bucket{ {{- $c }},route=~"/score|/satellites/.+/anomaly"}[2m])))
+    - name: flagged-share-delta
+      interval: 30s
+      count: 4
+      failureLimit: 1
+      inconclusiveLimit: 2
+      # In percentage points. No result (too few scored objects on either side): inconclusive
+      successCondition: len(result) == 1 && !isNaN(result[0]) && result[0] <= {{ .Values.analysis.maxFlaggedShareDeltaPoints }}
+      failureCondition: len(result) == 1 && !isNaN(result[0]) && result[0] > {{ .Values.analysis.maxFlaggedShareDeltaPoints }}
+      provider:
+        prometheus:
+          address: {{ .Values.analysis.prometheus }}
+          query: |
+            100 * abs(
+              sum(rate(orbitwatch_anomaly_flagged_total{ {{- $c }}}[3m])) / sum(rate(orbitwatch_anomaly_scored_total{ {{- $c }}}[3m]))
+              -
+              sum(rate(orbitwatch_anomaly_flagged_total{ {{- $s }}}[3m])) / sum(rate(orbitwatch_anomaly_scored_total{ {{- $s }}}[3m]))
+            )
+            and on () sum(increase(orbitwatch_anomaly_scored_total{ {{- $c }}}[3m])) >= {{ .Values.analysis.minScored }}
+            and on () sum(increase(orbitwatch_anomaly_scored_total{ {{- $s }}}[3m])) >= {{ .Values.analysis.minScored }}
+{{- end }}

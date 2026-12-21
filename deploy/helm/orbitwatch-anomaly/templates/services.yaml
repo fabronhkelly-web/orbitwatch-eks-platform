@@ -1,0 +1,43 @@
+# Only once a model is released: until then the API's lookups fail at once (no such name) and it
+# serves positions with "anomaly": {"status": "unavailable"}. OrbitWatchModelServerDown looks for
+# this Service, so it stays quiet before the first release.
+{{- if .Values.model.version }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbitwatch-anomaly
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-anomaly, metrics: "true" }
+spec:
+  selector: { app: orbitwatch-anomaly }
+  ports:
+    - { name: http, port: 80, targetPort: http }
+{{- end }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orbitwatch-anomaly
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false # Pod Identity: read mlflow/ and data/ in the bucket, nothing else
+---
+# The namespace denies ingress by default. Callers: the API, the load generator, Prometheus
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orbitwatch-anomaly-allow
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app: orbitwatch-anomaly }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: 8080 }
+      from:
+        - podSelector:
+            matchLabels: { app: orbitwatch }
+        - podSelector:
+            matchLabels: { app: loadgen }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: monitoring }

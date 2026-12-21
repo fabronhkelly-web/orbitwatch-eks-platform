@@ -1,0 +1,43 @@
+image:
+  # The registry host contains the AWS account ID: passed by scripts/p6.sh as a Helm parameter
+  repository: orbitwatch-anomaly
+  # ml-ci.yml rewrites the next line after it signs an image
+  tag: "dev"
+
+bucket: "" # orbitwatch-mlflow-<account ID>, a Helm parameter
+region: us-east-1
+
+# The model that serves. .github/workflows/model-release.yml rewrites these three lines after it
+# has checked the digests and signed the manifest: a model release is a Git commit, like an image
+# release. Empty: no model released yet, and nothing but the ServiceAccount is deployed.
+model:
+  version: ""
+  path: ""
+  manifestSha256: ""
+
+# Who may sign a model manifest. The scorer refuses a manifest signed by anyone else
+signer:
+  identity: https://github.com/fabronhkelly-web/orbitwatch-eks-platform/.github/workflows/model-release.yml@refs/heads/main
+  issuer: https://token.actions.githubusercontent.com
+
+replicas: 3 # the canary steps are 1 of 3 and 2 of 3 pods
+
+resources:
+  requests: { cpu: 100m, memory: 384Mi }
+  limits: { memory: 768Mi } # measured: ~300 MiB with the model and the catalog loaded
+
+canary:
+  pause: 90s # ~150 scored objects on the canary before the first check (load generator: 5 lookups/s)
+
+# The canary's own metrics, against the stable version's, over the same minutes:
+analysis:
+  prometheus: http://kps-prometheus.monitoring.svc.cluster.local:9090
+  maxErrorRatio: "0.01" # share of 5xx answers
+  maxP99Seconds: "0.2" # the scorer's SLO threshold: 99% of /score under 200 ms
+  # The canary may flag at most this many percentage points more (or fewer) objects than the
+  # stable version, on the same traffic. A good retrained model flags ~1% like its champion
+  # (by construction: the threshold flags 1% of its training sample); the swapped-columns model
+  # flags 13% (docs/model-card.md). The noise on ~200 scored objects per 3 minutes is about
+  # 1 point, so 5 points does not abort a good model by chance
+  maxFlaggedShareDeltaPoints: "5"
+  minScored: "100" # fewer scored objects in the window: no verdict yet (inconclusive)

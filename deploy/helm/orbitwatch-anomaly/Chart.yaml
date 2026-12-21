@@ -1,0 +1,6 @@
+apiVersion: v2
+name: orbitwatch-anomaly
+description: The orbit-anomaly scorer, released as a canary checked on the model's own metrics
+type: application
+version: 0.1.0
+appVersion: "1"

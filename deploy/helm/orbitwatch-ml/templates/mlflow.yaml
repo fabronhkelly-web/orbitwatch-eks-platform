@@ -1,0 +1,100 @@
+# MLflow tracking server and model registry. Internal only: a ClusterIP Service, no Ingress, and
+# a NetworkPolicy that admits only pods labelled mlflow-client (the training and restore jobs).
+# MLflow has no login here, so being unreachable is its access control. People reach it with
+# scripts/p6.sh ui (kubectl port-forward, which enters the pod's own network namespace and so
+# needs no NetworkPolicy rule).
+#
+# Backend store: SQLite on an emptyDir. A restarted pod starts with an empty registry; every
+# artifact is in S3 and scripts/mlflow-restore.sh rebuilds the registry from them. Production
+# would use RDS/Aurora PostgreSQL (README, "MLflow storage"). Artifacts: S3, through MLflow's
+# proxy, so only this pod's role may write under mlflow/.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mlflow
+  namespace: {{ .Release.Namespace }}
+  labels: { app: mlflow }
+  annotations:
+    {{- include "orbitwatch-ml.skips" . | nindent 4 }}
+spec:
+  replicas: 1 # one writer: SQLite
+  revisionHistoryLimit: 3
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: mlflow }
+  template:
+    metadata:
+      labels: { app: mlflow }
+    spec:
+      serviceAccountName: mlflow
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: apps
+      {{- include "orbitwatch-ml.securityContext" . | nindent 6 }}
+      containers:
+        - name: mlflow
+          {{- include "orbitwatch-ml.image" . | nindent 10 }}
+          command: ["mlflow", "server"]
+          args:
+            - --backend-store-uri=sqlite:////mlflow/mlflow.db
+            - --serve-artifacts
+            - --artifacts-destination=s3://$(ML_BUCKET)/mlflow
+            - --host=0.0.0.0
+            - --port={{ .Values.mlflow.port }}
+            - --workers=1
+            - --allowed-hosts={{ .Values.mlflow.allowedHosts }}
+          env:
+            {{- include "orbitwatch-ml.env" . | nindent 12 }}
+          ports:
+            - { name: http, containerPort: {{ .Values.mlflow.port }} }
+          resources:
+            {{- toYaml .Values.mlflow.resources | nindent 12 }}
+          {{- include "orbitwatch-ml.containerSecurity" . | nindent 10 }}
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 5
+            failureThreshold: 36 # the first start creates the database: up to 3 minutes
+          readinessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 20
+          volumeMounts:
+            - { name: db, mountPath: /mlflow }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: db
+          emptyDir: { sizeLimit: 512Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 1Gi } # artifacts pass through here on their way to S3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mlflow
+  namespace: {{ .Release.Namespace }}
+  labels: { app: mlflow }
+spec:
+  type: ClusterIP
+  selector: { app: mlflow }
+  ports:
+    - { name: http, port: {{ .Values.mlflow.port }}, targetPort: http }
+---
+# The namespace denies all ingress by default (orbitwatch chart). This opens MLflow's port to
+# the pods that need it, and nothing else: not the API, not the scorer, not other namespaces.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mlflow-allow
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels: { app: mlflow }
+  policyTypes: ["Ingress"]
+  ingress:
+    - ports:
+        - { protocol: TCP, port: {{ .Values.mlflow.port }} }
+      from:
+        - podSelector:
+            matchLabels: { mlflow-client: "true" }

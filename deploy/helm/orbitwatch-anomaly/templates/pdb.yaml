@@ -1,0 +1,12 @@
+{{- if .Values.model.version }}
+# A node drain (Karpenter consolidation, Spot interruption) takes at most one scorer pod at a time
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: orbitwatch-anomaly
+  namespace: {{ .Release.Namespace }}
+spec:
+  minAvailable: {{ max 1 (sub (int .Values.replicas) 1) }} # as the API's (phase 5: minAvailable, not 1)
+  selector:
+    matchLabels: { app: orbitwatch-anomaly }
+{{- end }}

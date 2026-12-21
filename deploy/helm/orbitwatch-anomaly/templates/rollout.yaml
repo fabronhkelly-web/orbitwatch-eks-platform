@@ -1,0 +1,98 @@
+{{- if .Values.model.version }}
+apiVersion: argoproj.io/v1alpha1
+kind: Rollout
+metadata:
+  name: orbitwatch-anomaly
+  namespace: {{ .Release.Namespace }}
+  labels: { app: orbitwatch-anomaly }
+  annotations:
+    checkov.io/skip1: CKV_K8S_43=Immutable SHA tags in an IMMUTABLE ECR repo; CI signs the digest, and Kyverno verifies it and pins the pod to it
+    checkov.io/skip2: CKV_K8S_11=No CPU limit on purpose (avoids CFS throttling); CPU request is set and memory is limited
+spec:
+  replicas: {{ .Values.replicas }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels: { app: orbitwatch-anomaly }
+  strategy:
+    canary:
+      # No traffic router: the Service sends requests to every ready pod, so the canary's share
+      # is its share of the pods (1 of 3, then 2 of 3). Internal traffic only, no ALB to split.
+      maxSurge: 1
+      maxUnavailable: 0
+      steps:
+        {{- range list 33 66 }}
+        - setWeight: {{ . }}
+        - pause: { duration: {{ $.Values.canary.pause }} }
+        - analysis:
+            templates:
+              - templateName: model-canary
+            args:
+              - name: canary-hash
+                valueFrom: { podTemplateHashValue: Latest }
+              - name: stable-hash
+                valueFrom: { podTemplateHashValue: Stable }
+        {{- end }}
+        - setWeight: 100
+  template:
+    metadata:
+      labels: { app: orbitwatch-anomaly }
+      annotations:
+        orbitwatch.io/model-version: {{ .Values.model.version | quote }}
+    spec:
+      serviceAccountName: orbitwatch-anomaly
+      automountServiceAccountToken: false
+      nodeSelector:
+        workload: apps
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        fsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      terminationGracePeriodSeconds: 30
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels: { app: orbitwatch-anomaly }
+      containers:
+        - name: scorer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: Always
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: ML_BUCKET, value: {{ required "bucket is set by scripts/p6.sh" .Values.bucket | quote }} }
+            - { name: AWS_REGION, value: {{ .Values.region | quote }} }
+            - { name: AWS_DEFAULT_REGION, value: {{ .Values.region | quote }} }
+            - { name: MODEL_VERSION, value: {{ .Values.model.version | quote }} }
+            - { name: MODEL_PATH, value: {{ required "model.path" .Values.model.path | quote }} }
+            - { name: MODEL_MANIFEST_SHA256, value: {{ required "model.manifestSha256" .Values.model.manifestSha256 | quote }} }
+            - { name: SIGNER_IDENTITY, value: {{ .Values.signer.identity | quote }} }
+            - { name: SIGNER_ISSUER, value: {{ .Values.signer.issuer | quote }} }
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          startupProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+            failureThreshold: 24
+          # Not ready until the model is verified and loaded: a refused model never gets traffic
+          readinessProbe:
+            httpGet: { path: /readyz, port: http }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 20
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 } # let the Service drop the pod before it stops answering
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp } # the model (verified here before loading) and Sigstore's trust root
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 256Mi }
+{{- end }}

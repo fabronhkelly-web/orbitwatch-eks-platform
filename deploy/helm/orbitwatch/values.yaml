@@ -16,6 +16,9 @@ env:
   FAULT_ERROR_RATE: "0"
   # "800" adds 800 ms to every API request (scripts/p4.sh alert-test)
   FAULT_LATENCY_MS: "0"
+  # The model scorer (deploy/helm/orbitwatch-anomaly). Positions get its score as "anomaly";
+  # if it is slow or down they get {"status": "unavailable"} and are served as before
+  ANOMALY_URL: http://orbitwatch-anomaly
 
 # The orbit data: one CronJob downloads it, every API pod reads the ConfigMap
 tle:
@@ -56,8 +59,9 @@ analysis:
   prometheus: http://kps-prometheus.monitoring.svc.cluster.local:9090
   minSuccessRate: 0.95
 
-# Steady traffic (~5 requests/s) so the canary analysis and the SLOs always have something to
-# measure. The rate stays the same when the app is slow, as it would with real users.
+# Steady traffic (~5 requests/s to the API, ~5 to the anomaly scorer) so the canary analyses and
+# the SLOs always have something to measure. The rate stays the same when the app is slow, as it
+# would with real users.
 loadgen: # deploy/policies/restrict-image-sources.yaml allows exactly this image
   image: docker.io/curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
   intervalSeconds: "0.2"

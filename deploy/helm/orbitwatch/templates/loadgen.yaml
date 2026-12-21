@@ -30,15 +30,28 @@ spec:
           image: {{ .Values.loadgen.image }}
           imagePullPolicy: Always
           command: ["/bin/sh", "-c"]
-          # A new connection per request, so kube-proxy spreads them over all pods
+          # A new connection per request, so kube-proxy spreads them over all pods.
+          # The anomaly lookups pick a random object of the scorer's catalog each time: the model
+          # canary needs traffic that looks like the catalog it was trained on (an object asked
+          # about again and again would be one sample, and the drift window counts it once)
           args:
             - |
+              i=0 n=0
               while true; do
+                if [ $((i % 300)) -eq 0 ]; then  # the catalog changes daily: re-read every ~2 min
+                  curl -s -f --max-time 5 http://orbitwatch-anomaly/satellites > /tmp/ids.new \
+                    && mv /tmp/ids.new /tmp/ids && n=$(wc -l < /tmp/ids)
+                fi
                 for path in /satellites /satellites/25544/position; do
                   # In the background: waiting for a slow reply would slow the traffic down too
                   curl -s -o /dev/null --max-time 3 "http://orbitwatch${path}" &
+                  if [ "$n" -gt 0 ]; then
+                    id=$(sed -n "$((RANDOM % n + 1))p" /tmp/ids)
+                    curl -s -o /dev/null --max-time 3 "http://orbitwatch-anomaly/satellites/${id}/anomaly" &
+                  fi
                   sleep {{ .Values.loadgen.intervalSeconds }}
                 done
+                i=$((i + 1))
               done
           resources:
             requests: { cpu: 50m, memory: 32Mi }
@@ -47,3 +60,8 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp } # the scorer's list of catalog numbers
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
