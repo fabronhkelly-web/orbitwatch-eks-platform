@@ -29,6 +29,7 @@ imagePullPolicy: Always
 - { name: AWS_REGION, value: {{ .Values.region | quote }} }
 - { name: AWS_DEFAULT_REGION, value: {{ .Values.region | quote }} }
 - { name: IMAGE_TAG, value: {{ .Values.image.tag | quote }} }
+- { name: GIT_PYTHON_REFRESH, value: quiet } # MLflow looks for a git binary the image doesn't have
 {{- end }}
 
 {{- /* Training and restore: MLflow clients, on Spot, one retry, gone 6 hours after they end */ -}}
