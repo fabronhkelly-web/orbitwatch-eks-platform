@@ -297,7 +297,7 @@ TTD, TTM and TTR count from the moment the fault took effect. What the misses we
 | [35-gameday-plan](docs/screenshots/35-gameday-plan.png) | The game day results table |
 | [42-timeline](docs/screenshots/42-timeline.png) | The timeline `scripts/timeline.sh` built for scenario 5 |
 | [43-postmortem](docs/screenshots/43-postmortem.png) | The scenario 5 postmortem |
-| [44-teardown](docs/screenshots/44-teardown.png) | The teardown rerun and the empty leftovers lists |
+| [44-teardown](docs/screenshots/44-teardown.png) | The end of the teardown rerun: the phase 5 leftovers lists (FIS role, network interfaces, log groups) empty, and no fault left in Git |
 
 The screenshots are taken from the runner's logs and timelines.
 
