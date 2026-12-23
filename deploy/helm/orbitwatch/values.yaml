@@ -3,7 +3,7 @@ image:
   # scripts/p2.sh gitops passes the real URL to the Argo CD Application as a Helm parameter.
   repository: orbitwatch
   # CI (bump-manifest job in app-ci.yml) rewrites the next line after it signs an image.
-  tag: "881d118da225"
+  tag: "29afeac8336e"
 
 replicas: 4
 
