@@ -1,6 +1,6 @@
 {
   "model_version": "1",
-  "serving_path": "1/dce9afa9fb1c418fa108a94fbe498571/artifacts/serving",
-  "manifest_sha256": "b227ff9a5b2a82a2d000673e56e0264d6d9b0afe8d8b5aaf68acf7392ef00e51",
+  "serving_path": "1/d476f9ccd508457781852b82e4eaf74d/artifacts/serving",
+  "manifest_sha256": "17916bef62c658c4ccec188e8205099d2e9ccd62f4313523af4a83166fe197be",
   "override_gate": false
 }
