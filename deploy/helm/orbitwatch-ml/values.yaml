@@ -4,7 +4,7 @@ image:
   # The registry host contains the AWS account ID: passed by scripts/p6.sh as a Helm parameter
   repository: orbitwatch-ml
   # ml-ci.yml rewrites the next line after it signs an image
-  tag: "015d5412ded0"
+  tag: "90f8879eed01"
 
 # orbitwatch-mlflow-<account ID>, a Helm parameter for the same reason
 bucket: ""
