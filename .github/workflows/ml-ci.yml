@@ -43,7 +43,9 @@ jobs:
         run: |
           for lock in requirements-ml.txt requirements-anomaly.txt requirements-dev.txt; do
             echo "== ${lock}"
-            pip-audit --strict --disable-pip --require-hashes -r "${lock}"
+            # GHSA-rr9w-vmjp-9cg9 (CVE-2026-137940, pillow <= 13.0.0, no fix released): transitive via mlflow > matplotlib > pillow;
+            # ImageMath is never used; Trivy still scans the image. Review by 2027-01-22; remove as soon as a fixed pillow is released
+            pip-audit --strict --disable-pip --require-hashes --ignore-vuln GHSA-rr9w-vmjp-9cg9 -r "${lock}"
           done
 
   build-scan-push:

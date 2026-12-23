@@ -530,6 +530,8 @@ roles included. The domain and its zone stay.
 | Phase 6 MLflow was OOMKilled at its 1 GiB limit, again and again | MLflow 3.18 starts a job executor: eight worker processes of about 240 MiB for GenAI features this project doesn't use (1.9 GiB measured) | `MLFLOW_SERVER_ENABLE_JOB_EXECUTION=false`: about 370 MiB. `p6.sh gitops` now waits for MLflow itself, because Argo CD had reported Healthy before the Deployment had a status |
 | Phase 6 first model release: signed and verified, but never pinned | A Python one-liner in the step's summary had escaped quotes that YAML passed through, so the step failed after the upload | The summary is written with `jq`; `promote` reruns a half-finished release with `workflow_dispatch` |
 | Phase 6 the champion alias was "set", but MLflow had answered "version 1 not found" | A change to the ML pods' environment also restarted MLflow, whose registry is on an emptyDir; the runner didn't check MLflow's answer | Ran `scripts/mlflow-restore.sh` (registry back, champion → 1). The runner now stops on an MLflow error and names the restore script |
+| Phase 7 OpenCost crash-looped after the rebuild | The chart's `clusterName` is the cluster DNS domain, not a label: the Prometheus URL became `kps-prometheus.monitoring.svc.orbitwatch` | `clusterName = "cluster.local"`; the cluster ID stays `orbitwatch` (`defaultClusterId`) |
+| Phase 7 `ml-ci` failed its dependency audit on the rebuild | CVE-2026-137940 (GHSA-rr9w-vmjp-9cg9) in pillow 13.0.0, published 2026-12-22, no fixed release; pillow comes in via mlflow > matplotlib | A documented, time-limited `--ignore-vuln` in `ml-ci` (ImageMath is never used; Trivy still scans the image). Review by 2027-01-22; removed as soon as a fixed pillow ships |
 
 ## Cost
 
