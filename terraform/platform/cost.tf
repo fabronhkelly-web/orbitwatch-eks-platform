@@ -18,7 +18,7 @@ resource "helm_release" "opencost" {
   timeout          = 600
 
   values = [yamlencode({
-    clusterName = var.name
+    clusterName = "cluster.local" # the cluster DNS domain: the chart builds the Prometheus URL from it
     opencost = {
       exporter = {
         defaultClusterId = var.name
