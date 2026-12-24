@@ -119,7 +119,7 @@ resource "helm_release" "kube_prometheus_stack" {
 
     prometheusOperator = {
       nodeSelector = local.system_nodes
-      resources    = { requests = { cpu = "25m", memory = "64Mi" }, limits = { memory = "256Mi" } }
+      resources    = { requests = { cpu = "15m", memory = "48Mi" }, limits = { memory = "256Mi" } } # Phase 7 VPA
       admissionWebhooks = {
         patch = { nodeSelector = local.system_nodes }
       }
@@ -215,12 +215,12 @@ resource "helm_release" "kube_prometheus_stack" {
       fullnameOverride   = "grafana"
       nodeSelector       = local.system_nodes
       deploymentStrategy = { type = "Recreate" }
-      resources          = { requests = { cpu = "50m", memory = "192Mi" }, limits = { memory = "512Mi" } }
+      resources          = { requests = { cpu = "30m", memory = "448Mi" }, limits = { memory = "512Mi" } } # Phase 7 VPA: about 380Mi used
       testFramework      = { enabled = false }
       admin              = { existingSecret = "grafana-admin" }
       rbac               = { namespaced = true }
       sidecar = {
-        resources = { requests = { cpu = "10m", memory = "64Mi" }, limits = { memory = "192Mi" } }
+        resources = { requests = { cpu = "10m", memory = "112Mi" }, limits = { memory = "192Mi" } } # Phase 7 VPA: about 90Mi used
         # The chart's default can read every Secret in the cluster
         dashboards  = { resource = "configmap", searchNamespace = "monitoring" }
         datasources = { resource = "configmap", searchNamespace = "monitoring" }
@@ -281,7 +281,7 @@ resource "helm_release" "loki" {
       replicas     = 1
       nodeSelector = local.system_nodes
       persistence  = { enabled = false }
-      resources    = { requests = { cpu = "50m", memory = "256Mi" }, limits = { memory = "768Mi" } }
+      resources    = { requests = { cpu = "25m", memory = "160Mi" }, limits = { memory = "768Mi" } } # Phase 7 VPA: about 80Mi used, target 121Mi
     }
 
     # Everything optional is off: one pod is enough here

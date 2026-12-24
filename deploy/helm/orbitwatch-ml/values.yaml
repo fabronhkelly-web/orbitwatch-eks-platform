@@ -16,7 +16,7 @@ mlflow:
   # and localhost for scripts/p6.sh ui (kubectl port-forward)
   allowedHosts: "mlflow:5000,mlflow.orbitwatch:5000,mlflow.orbitwatch.svc:5000,mlflow.orbitwatch.svc.cluster.local:5000,localhost:5000,localhost:15000"
   resources:
-    requests: { cpu: 100m, memory: 384Mi }
+    requests: { cpu: 50m, memory: 512Mi } # Phase 7 VPA: about 400Mi used (above the old request), CPU idle between jobs
     limits: { memory: 1Gi }
 
 train:
