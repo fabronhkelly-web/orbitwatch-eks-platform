@@ -12,7 +12,7 @@ until the first backup completes; the schedule runs one when it is created.
 ## Check
 ```bash
 kubectl -n velero get deploy/velero ds/node-agent           # running at all?
-velero schedule get                                         # orbitwatch-daily: not paused, LAST BACKUP
+velero schedule get                                         # velero-orbitwatch-daily: not paused, LAST BACKUP
 velero backup get | head                                    # the newest backups and their status
 velero backup-location get                                  # Available?
 ```

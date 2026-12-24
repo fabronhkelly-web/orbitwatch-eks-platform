@@ -1,7 +1,7 @@
 # VeleroBackupFailed (ticket)
 
 ## What it means
-The last backup of a schedule (`orbitwatch-daily`), or the last ad-hoc one (`schedule` empty, e.g. before a drill), ended
+The last backup of a schedule (`velero-orbitwatch-daily`), or the last ad-hoc one (`schedule` empty, e.g. before a drill), ended
 `Failed` or `PartiallyFailed`. The earlier backups are still in S3, locked for 7 days and copied to us-west-2, so
 **nothing is lost yet**. What is at risk is the next restore point: if tomorrow's backup fails too,
 [VeleroBackupMissing](VeleroBackupMissing.md) follows once the newest good backup is 26 hours old.
@@ -24,7 +24,7 @@ kubectl -n velero get podvolumebackups -l velero.io/backup-name=<name>
 | A PodVolumeBackup `Failed`, `unable to find pod` or `pod is not running` | MLflow was restarting when the backup ran | Take one by hand (below) once MLflow is Ready |
 | A PodVolumeBackup `Failed`, `repository password` or `unable to open repository` | `velero-repo-credentials` is not the key from Secrets Manager | [Repository key](#repository-key) |
 | `PartiallyFailed`, item errors only | An object Velero couldn't read, usually a CRD that went away mid-backup | Read the item in `describe --details`; usually take one again |
-| `Failed` with `validation` errors | The schedule's template was changed and is invalid | `kubectl -n velero get schedule orbitwatch-daily -o yaml`; Terraform owns it |
+| `Failed` with `validation` errors | The schedule's template was changed and is invalid | `kubectl -n velero get schedule velero-orbitwatch-daily -o yaml`; Terraform owns it |
 
 ### Repository key
 File-system backups are encrypted by kopia with the password in Secrets Manager (`orbitwatch/velero-repository-password`,
@@ -43,7 +43,7 @@ written with. Escalate.
 Take a backup by hand, from the schedule's template, and watch it:
 
 ```bash
-bash scripts/p7.sh backup          # or: velero backup create manual-$(date +%s) --from-schedule orbitwatch-daily --wait
+bash scripts/p7.sh backup          # or: velero backup create manual-$(date +%s) --from-schedule velero-orbitwatch-daily --wait
 ```
 
 ## Resolved when

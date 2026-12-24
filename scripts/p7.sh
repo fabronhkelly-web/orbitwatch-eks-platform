@@ -5,7 +5,7 @@
 #   rebuild         plan the data stack; if it has nothing to do, plan the platform too (stops for review)
 #   rebuild-data    apply the data stack's saved plan, then plan the platform (stops for review)
 #   rebuild-apply   apply the platform's saved plan, connect, gitops, then data, train and promote a model
-#                   so there is real state to lose (~60 min). Remembers the Plan line for dr2
+#                   so there is real state to lose, and a first backup (~60 min). Remembers the Plan line for dr2
 #   connect         phase 6's, plus Velero (role, kopia key, backup location), OpenCost, VPA, metrics-server
 #   gitops          phase 6's, plus the VPA objects (recommendation only)
 #   steady          phase 6's baseline, plus Velero's backup location and schedule
@@ -184,7 +184,7 @@ do_backup() {
   BACKUP=$1
   b=$(dout backup_bucket) r=$(dout replica_bucket) rr=$(dout replica_region)
   [ -n "$b" ] && [ -n "$r" ] || die "no data stack outputs"
-  c "velero backup create $BACKUP --from-schedule orbitwatch-daily --wait" || die "velero backup create failed"
+  c "velero backup create $BACKUP --from-schedule velero-orbitwatch-daily --wait" || die "velero backup create failed"
   phase=$(kubectl -n velero get backup "$BACKUP" -o jsonpath='{.status.phase}')
   c "velero backup describe $BACKUP --details"
   [ "$phase" = Completed ] || die "backup $BACKUP is $phase"
@@ -485,6 +485,8 @@ rebuild-apply)
   for s in rebuild-apply; do bash scripts/p6.sh "$s" || die "p6.sh $s failed"; done
   for s in connect gitops; do bash scripts/p7.sh "$s" || die "p7.sh $s failed"; done
   for s in data train promote; do bash scripts/p6.sh "$s" || die "p6.sh $s failed"; done
+  # The first backup: until there is one, VeleroBackupMissing fires (absent) and steady says no
+  bash scripts/p7.sh backup || die "p7.sh backup failed"
   ok "Platform up with real state (a model released, the registry, the orbit cache) in $(mmss $(( $(date +%s) - T0 ))). Next: bash scripts/p7.sh backup"
   ;;
 
