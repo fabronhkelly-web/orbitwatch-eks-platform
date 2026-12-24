@@ -69,7 +69,7 @@ Argo CD auto-syncs the `orbitwatch` namespace with `selfHeal` and `CreateNamespa
 
 The alternative was to restore only what Git doesn't hold: the ConfigMap's data and the MLflow volume. It was rejected. A volume can only be restored together with the pod that mounts it. The Rollout history and revisions would be lost. It would also need a custom list of resources that goes stale as the charts change.
 
-After a full cluster loss (DR2), the order is: Terraform, then the Kyverno policies (so restored pods are admitted by the same rules), then `velero restore`, then the Applications. Argo CD never runs against an empty namespace.
+After a full cluster loss (DR2), the order is: Terraform, then the Kyverno policies (so restored pods are admitted by the same rules), then `velero restore`, then the app's Application at once (it brings this platform's certificate and host to the restored Ingress), then the rest. Argo CD never runs against an empty namespace. Restored pods whose ALB readiness gate names a target group that no longer exists are recreated; they hold no state.
 
 ## Restored pods still pass Kyverno
 
@@ -100,19 +100,38 @@ Run with `scripts/p7.sh`. Each one states its hypothesis, takes its own backup f
 
 ## Results
 
-To be filled in from the drills.
+Measured on 2026-12-23 with `scripts/p7.sh` (timelines in the run logs).
 
 | | Target | Measured | Notes |
 |---|---|---|---|
-| DR1: time to detect | 5 min | | |
-| DR1: RTO (HTTPS 200) | 15 min | | |
-| DR1: RPO | 24 h (drill: minutes) | | |
-| DR1: state verified | same cache, model and registry | | |
-| DR2: RTO (empty region → HTTPS 200) | 30 min | | |
-| DR2: of which EKS and add-ons | | | |
-| DR2: of which the restore | | | |
-| DR2: RPO | 24 h (drill: minutes) | | |
-| DR3: refused for the cluster's role | all | | |
-| DR3: refused for the administrator without the bypass | yes | | |
-| DR3: in CloudTrail | yes | | |
-| Replica in us-west-2 | every backup | | |
+| DR1: time to detect | 5 min | **2m41s** | `OrbitWatchDown` paged (email). Argo CD saw the deletion in 3 s |
+| DR1: RTO (HTTPS 200) | 15 min | **5m21s** | Freeze 2m58s after the deletion, restore to ready 2m21s, unfreeze 27 s |
+| DR1: RPO | 24 h (drill: minutes) | **32 s** | Pre-drill backup |
+| DR1: state verified | same cache, model and registry | **all the same** | Cache hash, pinned model 1 verified on 3/3 scorer pods, MLflow version 1, champion alias, 1 run; 0 Kyverno refusals |
+| DR2: RTO (empty region → HTTPS 200) | 30 min | **43m25s** (about 25 min without the stall) | Missed: an 18-minute stall from two restore bugs, below. The estimate is the measured steps plus the fixed path's measured times, not a second run |
+| DR2: of which EKS and add-ons | | **17m31s** | `terraform apply` of the same 162 resources the owner approved |
+| DR2: of which the restore | | **52 s** to restored, then the stall | Restore started at +19m47s and finished at +20m39s, with the volume restored |
+| DR2: RPO | 24 h (drill: minutes) | **31 s** | Pre-drill backup, checked in us-west-2 |
+| DR2: state verified | same as the backup | cache **newer**, model **same**, registry **empty in the backup** | See below |
+| DR3: refused for the cluster's role | all | **5 of 5** | Delete a version, delete with the bypass, change retention: IAM (no identity-based policy). Lifecycle and lock settings: the bucket policy (explicit deny) |
+| DR3: refused for the administrator without the bypass | yes | **yes** | "Access Denied because object protected by object lock"; the version stayed |
+| DR3: in CloudTrail | yes | **4 of 4 object-level attempts** | In `/orbitwatch/backup-audit` within 2 to 5 minutes. The two bucket-level calls are management events, outside this data-event trail |
+| Replica in us-west-2 | every backup | **every backup checked** | `REPLICA`, GOVERNANCE lock with the same retain-until date, KMS |
+
+### What went wrong in DR2, and what changed
+
+1. **The restored Ingress named the old cluster's certificate.** Terraform recreated the ACM certificate with a new ARN. The Ingress came back from the backup with the old one, so the load balancer controller failed `CertificateNotFound` and created no ALB. The ARN is filled in by the app's Argo CD Application, which the runner only applied *after* waiting for the app to be ready: a deadlock.
+2. **The restored API pods kept the old ALB's readiness gate.** They carry a gate named after the old cluster's target group. The new cluster's TargetGroupBindings have new names, so the gate could never pass, even once the ALB existed.
+3. **Not a cause, but it looked like one:** the restore ended `PartiallyFailed` with "node-agent pod is not running in node …". Karpenter launched a node for the restored pods, and the restore checked it seconds before its node-agent started. MLflow's volume restore then completed on that node (DR1 hit the same race). The runner now waits for every node-agent before restoring, and waits for every volume restore to complete afterwards. If one fails, it deletes MLflow and restores its Deployment, ReplicaSet and pod (and so its volume) on their own.
+
+Fixed by hand at +37 min: apply the app's Application (new certificate, ALB up 22 s later), then delete the 4 stateless API pods so the webhook gave them the new gates (Ready 60 s later). The runner now does both steps right after the restore (`fix_stale_gates`). It also restarts Grafana if it has been waiting for its secret, and `dr2-finish` finishes an interrupted drill on the drill's clock.
+
+**Why "about 25 min":** +20m39s restore done, plus about 1.5 min for the Application, ALB and pods (measured above), plus about 2 min of gitops and the first HTTPS 200 (measured in the finish). Still inside the 30 min target, but this is not a measured run. Most of it is EKS and the add-ons (17.5 min), which is the honest floor for a rebuild in a new region.
+
+### The registry was already empty before DR2
+
+DR2's pre-drill snapshot shows MLflow with no versions and no champion alias. The right-sizing change gave MLflow new requests, which replaced its pod at about 17:56. Its SQLite registry is on an `emptyDir` (the Phase 6 open item), so the new pod started empty, and the backup at 18:58 faithfully held an empty registry. DR2 restored exactly that. `scripts/mlflow-restore.sh` then rebuilt the registry from the signed manifests in S3: version 1, gate metrics, champion → 1. The run history is gone.
+
+The scorer was never affected: it loads the model Git pins, from S3, and verifies its signature. The runner now refuses to start a drill when a pinned model has an empty registry (`baseline_whole`), and `rightsize-after` rebuilds the registry after MLflow restarts. The lasting fix is the one Phase 6 named: MLflow on a database that outlives the pod.
+
+The catalog came back newer, not lost: Argo CD's sync ran the chart's `orbitwatch-tle-refresh-sync` job after the restore. The size and the 11 satellites are the same, but the hash differs. The comparison now accepts a different hash only when a refresh job ran after the restore.

@@ -18,6 +18,7 @@
 #   rightsize-after the node packing after the new requests are applied, compared with before
 #   dr2             fresh backup, destroy the platform, rebuild, restore, verify, timed end to end.
 #                   Asks for "destroy-platform" (or DR2_CONFIRM=destroy-platform)
+#   dr2-finish      the rest of dr2 after a restore that needed a fix by hand, on dr2's clock
 #   ui / ui-stop    phase 6's port-forwards, plus OpenCost (9090), and the Grafana cost dashboard
 #   down            the platform (type yes), then the data stack: backups emptied with the governance
 #                   bypass, replica, images, models (type yes again). Then look for leftovers
@@ -157,14 +158,25 @@ for k, v in out.items():
     print(f"  {k:22} {v}")
 PY
 }
+# Before a drill: the registry must hold the model Git pins. MLflow's SQLite is on an emptyDir, so
+# any MLflow restart empties it (a resources change did, before dr2's first run)
+baseline_whole() {  # $1 = snapshot
+  python -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if (not d["model_pinned"]) or (d["versions"] and d["champion"]) else 1)' "$1" \
+    || die "MLflow's registry is empty while model $(pinned version) is pinned: run bash scripts/p7.sh mlflow-restore, then the drill"
+}
 
 # The same fields before and after. Prints the comparison; returns 1 if a field that must survive differs
 compare() {  # $1 before  $2 after
   python - "$1" "$2" <<'PY'
 import json, sys
 a, b = (json.load(open(p)) for p in sys.argv[1:])
-must = ["cache_sha256", "model_pinned", "versions", "champion", "runs"]
+import os
 bad = 0
+must = ["model_pinned", "versions", "champion", "runs"]
+if os.environ.get("CACHE_REFRESHED") != "yes":
+    must.append("cache_sha256")   # unchanged, unless a refresh job ran after the restore
+elif not b.get("cache_bytes"):
+    print("  the refreshed cache is empty"); bad += 1
 for k in a:
     same = a[k] == b.get(k)
     flag = "same" if same else ("DIFFERENT" if k in must else "changed")
@@ -237,7 +249,45 @@ wait_restored() {  # $1 = seconds. The app, the scorer and MLflow are back and r
   return 1
 }
 
+# Every node-agent Ready before a restore. A node Karpenter launches for the restored pods
+# themselves can still be a few seconds ahead of its node-agent: wait_volume_restores covers that
+node_agents_ready() {
+  local d r
+  for _ in $(seq 1 60); do
+    d=$(kubectl -n velero get ds node-agent -o jsonpath='{.status.desiredNumberScheduled}') r=$(kubectl -n velero get ds node-agent -o jsonpath='{.status.numberReady}')
+    [ -n "$d" ] && [ "$d" = "$r" ] && { echo "node-agent ready on $r of $d nodes"; return 0; }
+    sleep 5
+  done
+  die "node-agent is ready on ${r:-0} of ${d:-?} nodes"
+}
+
+# Waits for every PodVolumeRestore of $1 to finish. 0 = all Completed
+wait_volume_restores() {
+  local st
+  for _ in $(seq 1 120); do
+    st=$(kubectl -n velero get podvolumerestores -l "velero.io/restore-name=$1" -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}')
+    [ -n "$st" ] && ! grep -qvE '^Completed$' <<< "$st" && return 0
+    grep -qE '^Failed$' <<< "$st" && return 1
+    sleep 5
+  done
+  return 1
+}
+
+# MLflow's volume only, again: its Deployment, ReplicaSet and pod come back from the backup with
+# the restore-wait init container, and the node-agent on that node fills the volume
+retry_mlflow_volume() {  # $1 = backup
+  echo "MLflow's volume was not restored: deleting MLflow and restoring it (and only it) again"
+  kubectl -n orbitwatch delete deploy mlflow --wait=true --timeout=120s
+  kubectl -n orbitwatch wait --for=delete pod -l app=mlflow --timeout=120s 2>/dev/null
+  node_agents_ready
+  RESTORE="restore-$1-mlflow-$(date +%H%M%S)"
+  c "velero restore create $RESTORE --from-backup $1 --include-namespaces orbitwatch --selector app=mlflow --include-resources deployments.apps,replicasets.apps,pods --wait" \
+    || die "velero restore create failed"
+  wait_volume_restores "$RESTORE" || die "MLflow's volume is still not restored ($RESTORE)"
+}
+
 restore() {  # $1 = backup. Restores the orbitwatch namespace; sets RESTORE
+  node_agents_ready
   RESTORE="restore-$1-$(date +%H%M%S)"
   # Jobs would run again; AnalysisRuns would re-measure an old canary. Both stay in the backup
   # as history, and are not brought back to life
@@ -248,7 +298,26 @@ restore() {  # $1 = backup. Restores the orbitwatch namespace; sets RESTORE
     Completed|PartiallyFailed) ;;
     *) die "restore $RESTORE: $(kubectl -n velero get restore "$RESTORE" -o jsonpath='{.status.phase}')" ;;
   esac
-  c "kubectl -n velero get podvolumerestores -l velero.io/restore-name=$RESTORE -o custom-columns=POD:.spec.pod.name,VOLUME:.spec.volume,PHASE:.status.phase,BYTES:.status.progress.totalBytes"
+  local first=$RESTORE
+  if ! wait_volume_restores "$RESTORE"; then retry_mlflow_volume "$1"; fi
+  # "node-agent pod is not running in node X" makes a restore PartiallyFailed when X is a node
+  # launched for the restored pods; harmless when the volume restore then Completed on X
+  c "kubectl -n velero get podvolumerestores -l velero.io/restore-name=$RESTORE -o custom-columns=POD:.spec.pod.name,VOLUME:.spec.volume,PHASE:.status.phase,NODE:.status.node,BYTES:.status.progress.totalBytes"
+  [ "$RESTORE" = "$first" ] || echo "(the first restore, $first, left the volume empty)"
+}
+
+# Restored pods keep the readiness gate of the old cluster's ALB target group. After a full
+# rebuild the TargetGroupBindings have new names, so the gate can never pass: recreate those
+# pods (they hold no state). Waits for the Ingress to have its ALB first
+fix_stale_gates() {
+  local tgbs p gate
+  for _ in $(seq 1 60); do [ -n "$(alb_dns)" ] && [ -n "$(kubectl -n orbitwatch get targetgroupbindings -o name 2>/dev/null)" ] && break; sleep 5; done
+  [ -n "$(alb_dns)" ] || die "the Ingress has no ALB: kubectl -n orbitwatch describe ingress orbitwatch"
+  tgbs=$(kubectl -n orbitwatch get targetgroupbindings -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}')
+  for p in $(kubectl -n orbitwatch get pods -o jsonpath='{range .items[*]}{.metadata.name}={.spec.readinessGates[0].conditionType}{"\n"}{end}' | grep 'target-health'); do
+    gate=${p#*=target-health.elbv2.k8s.aws/}
+    grep -qx "$gate" <<< "$tgbs" || { echo "pod ${p%%=*}: its readiness gate names $gate, which this cluster doesn't have: recreating it"; kubectl -n orbitwatch delete pod "${p%%=*}" --wait=false > /dev/null; }
+  done
 }
 
 verify_restored() {  # $1 = snapshot before. Prints the checks; returns 1 if one fails
@@ -263,7 +332,14 @@ verify_restored() {  # $1 = snapshot before. Prints the checks; returns 1 if one
   echo; echo "State after the restore:"
   snapshot "$LOGDIR/p7-$STEP-after.json"
   echo; echo "                         before                                   after"
-  compare "$1" "$LOGDIR/p7-$STEP-after.json" || fail=1
+  # Argo CD's sync hook (or a missed CronJob run) may download a newer catalog after the restore
+  CACHE_REFRESHED=$(kubectl -n orbitwatch get jobs -o json | python -c 'import json,sys,datetime as dt
+t = int(sys.argv[1])
+def after(j): return dt.datetime.fromisoformat(j["metadata"]["creationTimestamp"].replace("Z", "+00:00")).timestamp() > t
+print("yes" if any(j["metadata"]["name"].startswith("orbitwatch-tle-refresh") and (j.get("status") or {}).get("succeeded") and after(j)
+                   for j in json.load(sys.stdin)["items"]) else "no")' "${RS:-0}")
+  [ "$CACHE_REFRESHED" = yes ] && echo "A catalog refresh ran after the restore: the cache is newer, so its hash may differ"
+  CACHE_REFRESHED=$CACHE_REFRESHED compare "$1" "$LOGDIR/p7-$STEP-after.json" || fail=1
   return $fail
 }
 
@@ -447,6 +523,39 @@ json.dump(out, open(sys.argv[3], "w"), indent=1)
 PY
 }
 
+dr2_finish() {  # needs T0 TD BK BK_DONE RS TIMELINE
+  wait_restored 1200 || { c "kubectl -n orbitwatch get pods"; die "not ready 20 minutes after the restore"; }
+  stamp "API, scorer and MLflow ready (restored)"
+
+  hdr "DR2 5/6: Argo CD takes over the restored namespace"
+  # A Grafana pod that waited long for its secret (it comes with the monitoring Application) is in
+  # the kubelet's back-off of up to 5 minutes: a fresh pod starts as soon as the secret is there
+  [ "$(kubectl -n monitoring get pods -l app.kubernetes.io/name=grafana -o jsonpath='{.items[0].status.containerStatuses[?(@.name=="grafana")].ready}')" = true ] \
+    || kubectl -n monitoring delete pod -l app.kubernetes.io/name=grafana --wait=false > /dev/null
+  bash scripts/p7.sh gitops || die "gitops failed"
+  stamp "Argo CD: every Application Synced/Healthy"
+  until [ "$(api_status)" = 200 ]; do [ $(( $(date +%s) - T0 )) -gt 5400 ] && die "no HTTP 200 from the API"; sleep 5; done
+  SERVING=$(date +%s); stamp "HTTPS 200 from the API through the ALB"
+
+  hdr "DR2 6/6: verify"
+  prom_up
+  verify_restored "$LOGDIR/p7-dr2-before.json" || die "the restored state is not the state before"
+  END=$(date +%s); stamp "verified: the same cache, model and registry"
+  hdr "DR2 results"
+  python - "$TIMELINE" "$T0" <<'PY'
+import sys
+rows = [l.split(" ", 1) for l in open(sys.argv[1]) if l.strip()]
+t0, prev = int(sys.argv[2]), int(sys.argv[2])
+for ts, what in rows:
+    ts = int(ts); print(f"  +{(ts - t0) // 60:3d}m{(ts - t0) % 60:02d}s  (step {(ts - prev) // 60:2d}m{(ts - prev) % 60:02d}s)  {what.strip()}"); prev = ts
+PY
+  printf '%-34s %s\n' "Destroy (before the clock)" "$(mmss $(( T0 - TD )))" "RTO: empty region to HTTPS 200" "$(mmss $(( SERVING - T0 )))" \
+    "RTO: empty region to verified" "$(mmss $(( END - T0 )))" "  of which the restore" "$(mmss $(( SERVING - RS )))" \
+    "RPO: backup completed before loss" "$(mmss $(( TD - BK_DONE )))" | tee "$LOGDIR/p7-dr2-results.txt"
+  bash scripts/p7.sh steady > /dev/null && echo "Steady state after the rebuild: yes" || echo "Steady state after the rebuild: NOT YET (see bash scripts/p7.sh steady)"
+  ok "Rebuilt and restored in $(mmss $(( SERVING - T0 ))) (target 30 min)"
+}
+
 run() {
 trap cleanup EXIT # here: run is a subshell (main pipes it through the masking)
 case "$STEP" in
@@ -569,7 +678,7 @@ dr1)
   bash scripts/p6.sh steady > /dev/null || die "not in steady state: run bash scripts/p7.sh steady"
   prom_up
   hdr "DR1 1/5: what has to come back"
-  snapshot "$LOGDIR/p7-dr1-before.json"
+  snapshot "$LOGDIR/p7-dr1-before.json"; baseline_whole "$LOGDIR/p7-dr1-before.json"
   hdr "DR1 2/5: the pre-drill backup"
   do_backup "pre-dr1-$(date -u +%Y%m%d-%H%M%S)"
   TIMELINE="$LOGDIR/p7-dr1-timeline.txt"; : > "$TIMELINE"
@@ -772,6 +881,11 @@ for pool in sorted(set(a) | set(b)):
     print(f"  {pool:7} {x.get('nodes', 0):>5} -> {y.get('nodes', 0):<4} {x.get('cpu_requested', 0):>9} -> {y.get('cpu_requested', 0):<9} {x.get('mem_requested_gib', 0):>10} -> {y.get('mem_requested_gib', 0)}")
     print(f"  {'':7} {'':>12} types {', '.join(x.get('types', []))}  ->  {', '.join(y.get('types', []))}")
 PY
+  # New requests replace MLflow's pod, and its registry (SQLite on an emptyDir) with it
+  if [ -n "$(pinned version)" ] && ! bash scripts/p6.sh mlflow-restore > "$LOGDIR/p7-rightsize-mlflow.txt" 2>&1; then
+    die "could not rebuild MLflow's registry: see $LOGDIR/p7-rightsize-mlflow.txt"
+  fi
+  echo "MLflow's registry rebuilt from S3 after its restart (scripts/mlflow-restore.sh)"
   bash scripts/p6.sh steady > /dev/null && echo "Still steady after the change (SLO alerts quiet, every pod ready)" || die "not steady after the change: revert it"
   ok "Before and after saved"
   ;;
@@ -788,7 +902,7 @@ dr2)
   bash scripts/p6.sh steady > /dev/null || die "not in steady state: run bash scripts/p7.sh steady"
   prom_up
   hdr "DR2 1/6: what has to come back, and a fresh backup"
-  snapshot "$LOGDIR/p7-dr2-before.json"
+  snapshot "$LOGDIR/p7-dr2-before.json"; baseline_whole "$LOGDIR/p7-dr2-before.json"
   do_backup "pre-dr2-$(date -u +%Y%m%d-%H%M%S)"
   BK=$BACKUP BK_DONE=$BACKUP_DONE
   for p in "${PF_PIDS[@]}"; do kill "$p" 2>/dev/null; done; PF_PIDS=() UNDO=() # the cluster is about to go
@@ -821,33 +935,20 @@ dr2)
   c "velero backup get $BK" || die "the new Velero does not see $BK in the bucket"
   stamp "the new cluster's Velero sees $BK in S3"
   RS=$(date +%s)
-  restore "$BK"; stamp "velero restore $RESTORE: $(kubectl -n velero get restore "$RESTORE" -o jsonpath='{.status.phase}')"
-  wait_restored 1200 || { c "kubectl -n orbitwatch get pods"; die "not ready 20 minutes after the restore"; }
-  stamp "API, scorer and MLflow ready (restored)"
+  printf 'T0=%s TD=%s BK=%s BK_DONE=%s RS=%s\n' "$T0" "$TD" "$BK" "$BK_DONE" "$RS" > "$LOGDIR/p7-dr2-state.env"
+  restore "$BK"; stamp "velero restore $RESTORE: $(kubectl -n velero get restore "$RESTORE" -o jsonpath='{.status.phase}'), volumes restored"
+  # The restored Ingress names the old cluster's certificate, which went with it: the app's
+  # Application puts this platform's values back. Argo CD now owns a namespace that is already restored
+  apply_app; fix_stale_gates; stamp "the app's Application applied: the Ingress has this platform's certificate and an ALB"
+  dr2_finish
+  ;;
 
-  hdr "DR2 5/6: Argo CD takes over the restored namespace"
-  bash scripts/p7.sh gitops || die "gitops failed"
-  stamp "Argo CD: every Application Synced/Healthy"
-  until [ "$(api_status)" = 200 ]; do [ $(( $(date +%s) - T0 )) -gt 5400 ] && die "no HTTP 200 from the API"; sleep 5; done
-  SERVING=$(date +%s); stamp "HTTPS 200 from the API through the ALB"
-
-  hdr "DR2 6/6: verify"
-  prom_up
-  verify_restored "$LOGDIR/p7-dr2-before.json" || die "the restored state is not the state before"
-  END=$(date +%s); stamp "verified: the same cache, model and registry"
-  hdr "DR2 results"
-  python - "$TIMELINE" "$T0" <<'PY'
-import sys
-rows = [l.split(" ", 1) for l in open(sys.argv[1]) if l.strip()]
-t0, prev = int(sys.argv[2]), int(sys.argv[2])
-for ts, what in rows:
-    ts = int(ts); print(f"  +{(ts - t0) // 60:3d}m{(ts - t0) % 60:02d}s  (step {(ts - prev) // 60:2d}m{(ts - prev) % 60:02d}s)  {what.strip()}"); prev = ts
-PY
-  printf '%-34s %s\n' "Destroy (before the clock)" "$(mmss $(( T0 - TD )))" "RTO: empty region to HTTPS 200" "$(mmss $(( SERVING - T0 )))" \
-    "RTO: empty region to verified" "$(mmss $(( END - T0 )))" "  of which the restore" "$(mmss $(( SERVING - RS )))" \
-    "RPO: backup completed before loss" "$(mmss $(( TD - BK_DONE )))" | tee "$LOGDIR/p7-dr2-results.txt"
-  bash scripts/p7.sh steady > /dev/null && echo "Steady state after the rebuild: yes" || echo "Steady state after the rebuild: NOT YET (see bash scripts/p7.sh steady)"
-  ok "Rebuilt and restored in $(mmss $(( SERVING - T0 ))) (target 30 min)"
+dr2-finish)  # the rest of dr2, from a completed restore, on dr2's clock (after a fix by hand)
+  hdr "DR2: finish"; login; need_velero
+  [ -s "$LOGDIR/p7-dr2-state.env" ] || die "no dr2 in progress"
+  # shellcheck disable=SC1091 # written by dr2
+  . "$LOGDIR/p7-dr2-state.env"; TIMELINE="$LOGDIR/p7-dr2-timeline.txt"
+  dr2_finish
   ;;
 
 ui)
@@ -914,7 +1015,7 @@ PY
   ok "Done. Left on purpose: the bootstrap stack (state bucket, CI role) and the Route 53 hosted zone"
   ;;
 
-*) sed -n '2,31p' "$0"; exit 1 ;;
+*) sed -n '2,25p' "$0"; exit 1 ;;
 esac
 }
 
