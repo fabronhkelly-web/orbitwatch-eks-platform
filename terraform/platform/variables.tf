@@ -44,9 +44,9 @@ variable "system_node_instance_type" {
 }
 
 variable "system_node_count" {
-  description = "Three since phase 4: a t3.medium runs at most 17 pods, and two would be full with the monitoring stack."
+  description = "Four since phase 7: a t3.medium runs at most 17 pods; Velero, OpenCost and VPA filled three (51 of 51 slots on one node)."
   type        = number
-  default     = 3
+  default     = 4
 }
 
 variable "alert_email" {
