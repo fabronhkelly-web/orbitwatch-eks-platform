@@ -76,7 +76,7 @@ need_velero() {  # the Velero CLI, the server's version, checksum-verified
 # network namespace: it needs no NetworkPolicy rule, and works while the app namespace is gone
 pf() {  # $1 namespace  $2 service  $3 local:remote  $4 path that answers
   kubectl -n "$1" port-forward "svc/$2" "$3" > "$LOGDIR/p7-pf-$2.txt" 2>&1 < /dev/null &
-  PF_PID=$!; PF_PIDS+=("$PF_PID"); UNDO+=("kill $PF_PID 2>/dev/null")
+  PF_PID=$!; PF_PIDS+=("$PF_PID"); UNDO+=("kill $PF_PID 2>/dev/null || true")
   curl -s --retry 20 --retry-delay 1 --retry-connrefused "http://localhost:${3%%:*}$4" > /dev/null || die "$2 does not answer on localhost:${3%%:*}"
 }
 PF_PIDS=()
@@ -692,7 +692,7 @@ Y
   aws logs get-query-results --query-id "$QID" --output json | python -c 'import json,sys
 for row in json.load(sys.stdin)["results"]:
     f = {x["field"]: x["value"] for x in row}
-    print(f"  {f.get(\"eventTime\",\"\")}  {f.get(\"eventName\",\"\"):26} {f.get(\"errorCode\",\"\"):13} {f.get(\"who\",\"\")}")'
+    print("  " + "  ".join(f.get(k, "").ljust(w) for k, w in (("eventTime", 24), ("eventName", 22), ("errorCode", 13), ("who", 0))))'
   [ "${N:-0}" -ge 3 ] || die "the refused calls are not in CloudTrail after 20 minutes"
   echo "Trail $(dout trail_name), log group $LG: S3 object-level data events only: the refused lifecycle and lock-configuration calls are bucket-level management events, so they are not in it"
   ok "Refused by IAM for the cluster's role, by Object Lock for the administrator, and recorded"
