@@ -463,6 +463,7 @@ flowchart LR
 | [61-opencost-dashboard](docs/screenshots/61-opencost-dashboard.png) | The Cost dashboard on the rebuilt cluster: cost per namespace and workload, node cost by pool, one Spot app node |
 | [62-rightsize-before-after](docs/screenshots/62-rightsize-before-after.png) | VPA recommendations, the changes, and node packing before and after |
 | [63-cost-report](docs/screenshots/63-cost-report.png) | The [cost report](docs/cost-report.md) on GitHub: Spot vs on-demand and the whole-project spend |
+| [64-teardown](docs/screenshots/64-teardown.png) | After `p7.sh down`: both stacks' state empty and every leftovers list empty in us-east-1 and us-west-2; KMS keys pending deletion; the bootstrap stack and hosted zone kept |
 
 ## SLOs and alerts
 
