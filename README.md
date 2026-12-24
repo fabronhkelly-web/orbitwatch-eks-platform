@@ -450,6 +450,7 @@ flowchart LR
 | Cost | Spot 53–57% below on-demand; idle floor $0.36/h; right-sizing −38% CPU and −22% memory requested in the app pool, with three under-requested workloads raised. All numbers: [cost report](docs/cost-report.md) |
 | Capacity | The system nodes ran out of pod slots (17 per t3.medium), not CPU: 3 → 4 nodes |
 | CI | Terraform validate for three stacks, Checkov (284 passed, 0 failed, 33 justified skips), 57 Kyverno policy tests, promtool tests for the backup alerts |
+| Teardown | `bash scripts/p7.sh down`: the platform, then the data stack, with the locked backup versions in both regions removed using the governance bypass. Afterwards both stacks' state is empty, and us-east-1 and us-west-2 have no cluster, VPC, NAT gateway, Elastic IP, load balancer, instance, volume, ENI, project bucket (replica included), ECR repository, secret, trail, log group, FIS template or KMS alias; the project's KMS keys are pending deletion. Left on purpose: the bootstrap stack (state bucket, CI role) and the hosted zone |
 
 | Evidence | Shows |
 |---|---|
