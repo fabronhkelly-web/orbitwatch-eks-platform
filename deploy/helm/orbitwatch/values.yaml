@@ -8,7 +8,7 @@ image:
 replicas: 4
 
 resources:
-  requests: { cpu: 250m, memory: 256Mi }
+  requests: { cpu: 100m, memory: 128Mi } # Phase 7 VPA: about 10m and 50Mi used per pod under load; CPU has no limit, so bursts are free
   limits: { memory: 512Mi } # no CPU limit on purpose (avoids CFS throttling)
 
 env:

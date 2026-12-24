@@ -54,7 +54,7 @@ spec:
                 i=$((i + 1))
               done
           resources:
-            requests: { cpu: 50m, memory: 32Mi }
+            requests: { cpu: 150m, memory: 32Mi } # Phase 7 VPA: it uses about 135m; a 50m request overcommitted the node
             limits: { memory: 192Mi } # room for ~15 curls at once when the app is slow
           securityContext:
             allowPrivilegeEscalation: false
