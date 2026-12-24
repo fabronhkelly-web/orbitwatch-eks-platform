@@ -558,7 +558,7 @@
       },
       "targets": [
         {
-          "expr": "count(kube_node_labels{label_karpenter_sh_capacity_type=\"spot\"}) or vector(0)",
+          "expr": "count(kube_node_labels{job=\"kube-state-metrics\",label_karpenter_sh_capacity_type=\"spot\"}) or vector(0)",
           "instant": true,
           "refId": "A",
           "datasource": {
@@ -1158,7 +1158,7 @@
       },
       "targets": [
         {
-          "expr": "count(kube_node_labels{label_karpenter_sh_capacity_type=\"spot\"}) or vector(0)",
+          "expr": "count(kube_node_labels{job=\"kube-state-metrics\",label_karpenter_sh_capacity_type=\"spot\"}) or vector(0)",
           "legendFormat": "Spot",
           "refId": "A",
           "datasource": {
@@ -1167,7 +1167,7 @@
           }
         },
         {
-          "expr": "count(kube_node_labels{label_karpenter_sh_capacity_type=\"on-demand\"}) or vector(0)",
+          "expr": "count(kube_node_labels{job=\"kube-state-metrics\",label_karpenter_sh_capacity_type=\"on-demand\"}) or vector(0)",
           "legendFormat": "on-demand (Karpenter)",
           "refId": "B",
           "datasource": {
@@ -1176,7 +1176,7 @@
           }
         },
         {
-          "expr": "count(kube_node_labels{label_workload=\"system\"})",
+          "expr": "count(kube_node_labels{job=\"kube-state-metrics\",label_workload=\"system\"})",
           "legendFormat": "system",
           "refId": "C",
           "datasource": {

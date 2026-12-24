@@ -370,7 +370,7 @@ res = {"window_hours": hours, "from": start.isoformat(timespec="minutes"), "to":
 
 # 1. Node-hours per instance type, capacity type and zone (kube-state-metrics, one sample a minute)
 rows = q(f'sum by (label_workload, label_node_kubernetes_io_instance_type, label_karpenter_sh_capacity_type, label_topology_kubernetes_io_zone) '
-         f'(count_over_time(kube_node_labels[{W}:1m])) / 60')
+         f'(count_over_time(kube_node_labels{{job="kube-state-metrics"}}[{W}:1m])) / 60')
 nodes = []
 for r in rows:
     m = r["metric"]
@@ -412,7 +412,7 @@ print(f"App pool: paid ${paid:.4f}, the same hours on demand ${od:.4f}: Spot sav
 # 3. Consolidation: what Karpenter removed, and the pool's size over the window
 dis = q(f'sum by (reason) (increase(karpenter_nodeclaims_disrupted_total{{nodepool="apps"}}[{W}]))')
 res["disrupted_by_reason"] = {r["metric"].get("reason", "?"): round(float(r["value"][1])) for r in dis}
-size = {k: q(f'{k}_over_time(count(kube_node_labels{{label_workload="apps"}})[{W}:1m])') for k in ("max", "avg", "min")}
+size = {k: q(f'{k}_over_time(count(kube_node_labels{{job="kube-state-metrics",label_workload="apps"}})[{W}:1m])') for k in ("max", "avg", "min")}
 res["app_nodes"] = {k: round(float(v[0]["value"][1]), 2) if v else None for k, v in size.items()}
 avg_price = paid / sum(n["hours"] for n in apps) if apps and sum(n["hours"] for n in apps) else 0
 if res["app_nodes"]["max"]:
@@ -446,7 +446,8 @@ eips = len([a for a in aws("ec2", "describe-addresses")["Addresses"] if any(t["K
 albs = [l for l in aws("elbv2", "describe-load-balancers")["LoadBalancers"] if l["LoadBalancerName"].startswith("k8s-orbitwat")]
 alb_ips = sum(len(l["AvailabilityZones"]) for l in albs)
 system = [n for n in nodes if n["pool"] == "system"]
-sys_count = len({(n["type"], n["zone"]) for n in system}) or 3
+sys_now = q('count(kube_node_labels{job="kube-state-metrics",label_workload="system"})')
+sys_count = int(float(sys_now[0]["value"][1])) if sys_now else 4
 sys_price = od_cache.get("t3.medium") or od_price(serviceCode="AmazonEC2", instanceType="t3.medium", location="US East (N. Virginia)",
                                                   operatingSystem="Linux", tenancy="Shared", preInstalledSw="NA", capacitystatus="Used")
 gp3 = od_price(serviceCode="AmazonEC2", usagetype="USE1-EBS:VolumeUsage.gp3") or 0.08

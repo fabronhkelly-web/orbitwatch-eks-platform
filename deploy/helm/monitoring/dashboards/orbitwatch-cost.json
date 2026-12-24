@@ -155,7 +155,7 @@
       },
       "targets": [
         {
-          "expr": "sum(node_total_hourly_cost * on (node) group_left max by (node) (kubecost_node_is_spot)) / sum(node_total_hourly_cost * on (node) group_left max by (node) (kube_node_labels{label_workload=\"apps\"}))",
+          "expr": "sum(node_total_hourly_cost * on (node) group_left max by (node) (kubecost_node_is_spot)) / sum(node_total_hourly_cost * on (node) group_left max by (node) (kube_node_labels{job=\"kube-state-metrics\",label_workload=\"apps\"}))",
           "legendFormat": "",
           "refId": "A",
           "datasource": {
@@ -261,7 +261,7 @@
       },
       "targets": [
         {
-          "expr": "count(kube_node_labels{label_workload=\"apps\"}) or vector(0)",
+          "expr": "count(kube_node_labels{job=\"kube-state-metrics\",label_workload=\"apps\"}) or vector(0)",
           "legendFormat": "",
           "refId": "A",
           "datasource": {
@@ -430,7 +430,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (label_workload, label_karpenter_sh_capacity_type) (node_total_hourly_cost * on (node) group_left (label_workload, label_karpenter_sh_capacity_type) max by (node, label_workload, label_karpenter_sh_capacity_type) (kube_node_labels))",
+          "expr": "sum by (label_workload, label_karpenter_sh_capacity_type) (node_total_hourly_cost * on (node) group_left (label_workload, label_karpenter_sh_capacity_type) max by (node, label_workload, label_karpenter_sh_capacity_type) (kube_node_labels{job=\"kube-state-metrics\"}))",
           "legendFormat": "{{label_workload}} {{label_karpenter_sh_capacity_type}}",
           "refId": "A",
           "datasource": {
@@ -540,7 +540,7 @@
       },
       "targets": [
         {
-          "expr": "count by (label_karpenter_sh_capacity_type) (kube_node_labels{label_workload=\"apps\"})",
+          "expr": "count by (label_karpenter_sh_capacity_type) (kube_node_labels{job=\"kube-state-metrics\",label_workload=\"apps\"})",
           "legendFormat": "{{label_karpenter_sh_capacity_type}}",
           "refId": "A",
           "datasource": {
@@ -595,7 +595,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"cpu\",namespace=~\"orbitwatch|monitoring\"})",
+          "expr": "sum by (namespace) (kube_pod_container_resource_requests{job=\"kube-state-metrics\",resource=\"cpu\",namespace=~\"orbitwatch|monitoring\"})",
           "legendFormat": "{{namespace}} requested",
           "refId": "A",
           "datasource": {
@@ -656,7 +656,7 @@
       },
       "targets": [
         {
-          "expr": "sum by (namespace) (kube_pod_container_resource_requests{resource=\"memory\",namespace=~\"orbitwatch|monitoring\"})",
+          "expr": "sum by (namespace) (kube_pod_container_resource_requests{job=\"kube-state-metrics\",resource=\"memory\",namespace=~\"orbitwatch|monitoring\"})",
           "legendFormat": "{{namespace}} requested",
           "refId": "A",
           "datasource": {

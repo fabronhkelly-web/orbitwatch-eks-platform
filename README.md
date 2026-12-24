@@ -13,6 +13,22 @@ with written postmortems, ML model serving, and tested backup/restore.
 > [HIPAA PHI platform](https://github.com/fabronhkelly-web/hipaa-phi-platform) ·
 > [EKS GitOps](https://github.com/fabronhkelly-web/aws-eks-gitops-cicd)
 
+## Project summary
+
+Seven phases, each built, broken on purpose, measured and torn down; the numbers below are from those runs.
+
+| Area | What was built | Headline result |
+|---|---|---|
+| Platform | Terraform with remote state in three stacks (bootstrap, data, platform), VPC, EKS 1.37 with KMS and audit logs, Karpenter on Spot | 162 platform resources in about 17 min; Spot app nodes at **53–57% below on-demand**; 2 → 10 replicas in 85 s |
+| Delivery | Argo CD GitOps, Argo Rollouts canary on the load balancer's weights, signed images, Kyverno admission, NetworkPolicies, TLS | Bad releases **rolled back automatically in 138–174 s**, never past 20% of traffic; unsigned, `:latest` and unlimited pods refused |
+| Observability | Prometheus, Grafana, Loki, SLOs with multi-window burn-rate alerts, one runbook per alert ([runbooks](docs/runbooks/README.md)) | A slow release paged in 611 s and a real refresh failure paged and resolved by itself |
+| Game day | Five injected failures with hypotheses, TTD/TTM/TTR and blameless [postmortems](docs/postmortems/README.md) | TTD 31–886 s; 10 failed requests from outside across all five (the Spot interruption); one security finding fixed |
+| ML serving | IsolationForest with MLflow, a quality gate, keyless-signed model manifests the scorer verifies, a canary on the model's own metrics, drift alerts ([model card](docs/model-card.md), [threat model](#threat-model)) | Recall 80.5% at a 1.03% false-positive rate; a broken model refused by the gate and, forced through, aborted by the canary in 136 s; tampered models refused in 18–22 s |
+| Backup and DR | Velero with kopia, S3 Object Lock (governance, 7 days), replica in us-west-2, CloudTrail data events ([DR plan and results](docs/dr/README.md)) | Namespace deleted → serving again in **5m21s** (target 15 min, RPO 32 s); full region rebuild **43m25s** against a 30 min target (an 18-minute restore stall, fixed; about 25 min without it); the cluster's backup role refused 5 of 5 tampering attempts |
+| Cost | OpenCost, a Cost dashboard, VPA recommendations applied through a pull request ([cost report](docs/cost-report.md)) | Idle floor **$0.36/h**; app requests −38% CPU, −22% memory; **about $30 for all seven phases**, $16 of it the domain |
+
+Every number has its evidence in [`docs/screenshots/`](docs/screenshots/) and the run logs behind them; every surprise is in [Issues hit and fixes](#issues-hit-and-fixes).
+
 ## Roadmap
 
 | Phase | What it adds | Status |
@@ -23,7 +39,7 @@ with written postmortems, ML model serving, and tested backup/restore.
 | 4. Observability | Prometheus, Grafana, Loki, SLOs and burn-rate alerts. Also one CronJob that downloads the orbit data every 2 hours and caches it for all pods | ✅ Done |
 | 5. Game day | Five injected failures with written hypotheses, measured TTD/TTM/TTR, blameless postmortems, an incident timeline built from evidence, and a security finding fixed | ✅ Done |
 | 6. ML serving | Orbit-anomaly model (IsolationForest) with MLflow tracking and registry, a quality gate, keyless-signed model manifests the scorer verifies before loading, a canary on the model's own metrics, and drift alerts | ✅ Done |
-| 7. DR and cost | Velero backup/restore test, cost report before/after Spot and right-sizing | ⏳ Planned |
+| 7. DR and cost | Velero backups that a compromised cluster can't delete (Object Lock, a replica in another region, CloudTrail), three timed recovery drills, OpenCost and a cost report with Spot, right-sizing, consolidation and whole-project numbers | ✅ Done |
 
 ## Architecture (phases 1 to 4)
 
@@ -408,6 +424,44 @@ more, and the restore script becomes a disaster-recovery tool instead of a routi
 | [53-api-anomaly](docs/screenshots/53-api-anomaly.png) | An HTTPS position with its `anomaly` field |
 | [54-teardown](docs/screenshots/54-teardown.png) | The end of the teardown: the ML leftovers lists empty, the CI role back to its bootstrap policy, and `Done` |
 
+### Phase 7: backup, DR and cost (run 2026-12-23)
+The targets were written before any drill ([DR plan](docs/dr/README.md)): RTO 15 min for a namespace, 30 min for the
+whole platform from an empty region; RPO 24 h for cluster state, 0 for anything in Git. Images, models and backups moved
+to their own Terraform stack (`terraform/data`), so destroying the platform leaves them. Runner: `scripts/p7.sh`.
+
+```mermaid
+flowchart LR
+  ns[orbitwatch namespace<br/>resources + MLflow volume] --> v[Velero + kopia<br/>daily, and before drills]
+  v --> b[(S3 us-east-1<br/>Object Lock governance 7 d<br/>KMS, versioned)]
+  b -- CRR, no delete markers --> r[(S3 us-west-2<br/>replica, own KMS key)]
+  b --> ct[CloudTrail data events<br/>/orbitwatch/backup-audit]
+  b -. restore .-> new[rebuilt cluster:<br/>Terraform, policies,<br/>restore, Argo CD]
+```
+
+| Check | Result |
+|---|---|
+| Data stack | 53 resources: the backup bucket and its us-west-2 replica, KMS keys in both regions, the kopia key in Secrets Manager, the audit trail, and the ECR repositories and model bucket moved out of the platform |
+| Platform | 162 resources: phase 6's, minus the 15 that moved, plus Velero, OpenCost, VPA and Velero's Pod Identity role |
+| Backup | 69 items and MLflow's database volume (kopia) in about 30 s; locked until 7 days later; the same objects in us-west-2 marked `REPLICA`, locked and KMS-encrypted |
+| DR1: namespace deleted | Paged in **2m41s**. Argo CD frozen, namespace restored, Argo CD unfrozen: **HTTPS 200 in 5m21s**, everything verified in 5m59s, RPO 32 s. Same cache hash, model, MLflow versions, champion alias and runs; the scorer verified the model on 3 of 3 pods; Kyverno admitted Velero's restore helper and refused nothing |
+| DR2: platform destroyed | 161 resources destroyed; rebuild plan identical to the approved one (162 to add); EKS and add-ons in 17m31s; restore done at 20m39s. Then an 18-minute stall: the restored Ingress named the old cluster's certificate, and the restored pods' readiness gates named its target groups. Fixed by hand and in the runner; **HTTPS 200 at 43m25s** (target 30 min, missed; about 25 min with the fix). RPO 31 s |
+| DR2: state | Model and its verification the same; the catalog newer (Argo CD's sync refreshed it); the MLflow registry empty, because it was already empty in the backup: right-sizing had restarted MLflow, whose SQLite is on an emptyDir. Rebuilt from S3 with `scripts/mlflow-restore.sh`; drills now refuse to start in that state |
+| DR3: stolen backup credentials | A pod with Velero's ServiceAccount: delete a version, delete with the bypass and shorten the lock refused by IAM; change the lifecycle or lock settings refused by the bucket policy. The administrator without the bypass: refused by Object Lock. All 4 object-level attempts in CloudTrail |
+| Cost | Spot 53–57% below on-demand; idle floor $0.36/h; right-sizing −38% CPU and −22% memory requested in the app pool, with three under-requested workloads raised. All numbers: [cost report](docs/cost-report.md) |
+| Capacity | The system nodes ran out of pod slots (17 per t3.medium), not CPU: 3 → 4 nodes |
+| CI | Terraform validate for three stacks, Checkov (284 passed, 0 failed, 33 justified skips), 57 Kyverno policy tests, promtool tests for the backup alerts |
+
+| Evidence | Shows |
+|---|---|
+| [55-dr-plan](docs/screenshots/55-dr-plan.png) | The DR targets and what is rebuilt vs restored |
+| [56-velero-backup](docs/screenshots/56-velero-backup.png) | A backup: items, MLflow's kopia volume, Completed, and its Object Lock retention |
+| [57-backup-replica](docs/screenshots/57-backup-replica.png) | The same backup in us-west-2: `REPLICA`, locked, KMS |
+| [58-dr1-restore](docs/screenshots/58-dr1-restore.png) | DR1: deletion, page, freeze, restore, verification and RTO |
+| [59-dr2-rto](docs/screenshots/59-dr2-rto.png) | DR2: the rebuild timeline, the measured RTO and what went wrong |
+| [60-dr3-object-lock-denied](docs/screenshots/60-dr3-object-lock-denied.png) | DR3: every tampering attempt refused, and the audit trail |
+| [61-opencost-dashboard](docs/screenshots/61-opencost-dashboard.png) | The Cost dashboard. Taken before OpenCost's duplicate node metrics were turned off: its app node panels show double (2, peak 6; the truth was 1, peak 3) |
+| [62-rightsize-before-after](docs/screenshots/62-rightsize-before-after.png) | VPA recommendations, the changes, and node packing before and after |
+
 ## SLOs and alerts
 
 | SLO | Target over 30 days | Error budget | Measured as |
@@ -480,10 +534,14 @@ new `image.tag` in `deploy/helm/orbitwatch/values.yaml`; Argo CD syncs it and Ar
 The model: `scripts/p6.sh` runs `data`, `train`, `promote` (a commit that asks `model-release.yml` to sign and pin the
 model), and the drills `bad-model`, `tamper` and `drift`. `scripts/mlflow-restore.sh` rebuilds MLflow's registry from S3.
 
-Teardown: `bash scripts/p6.sh down`. It stops any running FIS experiment, removes the ML Applications and then the app,
-so the controllers delete the load balancer and DNS records, then Kyverno and Karpenter's nodes, then runs `terraform
-destroy` (which empties the versioned model bucket) and checks for orphans, the model bucket, ECR repositories, keys and
-roles included. The domain and its zone stay.
+Backup, DR and cost: `scripts/p7.sh` runs `rebuild` (the data stack, then the platform), `backup`, the drills `dr1`,
+`dr2` and `dr3`, `cost` and `rightsize`.
+
+Teardown: `bash scripts/p7.sh down`. First the platform: it stops any running FIS experiment, removes the ML
+Applications and then the app, so the controllers delete the load balancer and DNS records, then Kyverno and Karpenter's
+nodes, then runs `terraform destroy` and checks for orphans. Then the data stack: it empties the backup buckets in both
+regions (every locked version, with the governance bypass), and destroys the replica, the ECR repositories, the model
+bucket, the audit trail and their KMS keys. The bootstrap stack, the domain and its zone stay.
 
 ## Issues hit and fixes
 
@@ -541,8 +599,8 @@ roles included. The domain and its zone stay.
 
 ## Cost
 
-About $9–13 per day while the cluster is up: EKS control plane ($0.10/h), NAT gateway, load balancer, Spot app nodes and
-three t3.medium system nodes. The third node came with monitoring in phase 4 and adds about $1 per day. Torn down between
-sessions. The phase 5 FIS experiment cost about 20 cents ($0.10 per action-minute); an idle template costs nothing.
-Phase 6 adds little: the model bucket's KMS key (about $1 a month, prorated, and deleted at teardown), a few MB of S3,
-and training runs of under a minute on Spot. MLflow and the scorer fit on the existing nodes.
+The whole project cost about $30 in AWS, $16 of it the domain: see the [cost report](docs/cost-report.md) for the Spot,
+right-sizing, consolidation, idle-cost and whole-project numbers. While the cluster is up it costs about $0.36/h before
+traffic (EKS control plane, NAT gateway, load balancer, four t3.medium system nodes), plus Spot app nodes. It was torn down
+between sessions, which was the largest saving. The data stack (backups, replica, images, models) costs cents a day and is
+removed at the end.

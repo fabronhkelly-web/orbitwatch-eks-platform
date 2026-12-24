@@ -32,7 +32,12 @@ resource "helm_release" "opencost" {
         enabled   = true # reached by port-forward only (scripts/p7.sh ui)
         resources = { requests = { cpu = "10m", memory = "32Mi" }, limits = { memory = "128Mi" } }
       }
-      metrics      = { serviceMonitor = { enabled = true, honorLabels = true } } # node and allocation costs into Prometheus
+      metrics = {
+        serviceMonitor = { enabled = true, honorLabels = true } # node and allocation costs into Prometheus
+        # kube-state-metrics already exports kube_node_labels, kube_pod_container_resource_requests and
+        # the like: OpenCost's copies doubled every count. Only what KSM 2 doesn't have (pod labels)
+        kubeStateMetrics = { emitKsmV1Metrics = false, emitKsmV1MetricsOnly = true }
+      }
       nodeSelector = local.system_nodes
     }
   })]
