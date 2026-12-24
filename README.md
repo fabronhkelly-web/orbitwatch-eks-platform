@@ -459,8 +459,9 @@ flowchart LR
 | [58-dr1-restore](docs/screenshots/58-dr1-restore.png) | DR1: deletion, page, freeze, restore, verification and RTO |
 | [59-dr2-rto](docs/screenshots/59-dr2-rto.png) | DR2: the rebuild timeline, the measured RTO and what went wrong |
 | [60-dr3-object-lock-denied](docs/screenshots/60-dr3-object-lock-denied.png) | DR3: every tampering attempt refused, and the audit trail |
-| [61-opencost-dashboard](docs/screenshots/61-opencost-dashboard.png) | The Cost dashboard. Taken before OpenCost's duplicate node metrics were turned off: its app node panels show double (2, peak 6; the truth was 1, peak 3) |
+| [61-opencost-dashboard](docs/screenshots/61-opencost-dashboard.png) | The Cost dashboard on the rebuilt cluster: cost per namespace and workload, node cost by pool, one Spot app node |
 | [62-rightsize-before-after](docs/screenshots/62-rightsize-before-after.png) | VPA recommendations, the changes, and node packing before and after |
+| [63-cost-report](docs/screenshots/63-cost-report.png) | The [cost report](docs/cost-report.md) on GitHub: Spot vs on-demand and the whole-project spend |
 
 ## SLOs and alerts
 
